@@ -117,6 +117,35 @@ function parseScaleInput(stored) {
   return String(stored ?? "").trim().replace(/^1\s*:/i, "").trim();
 }
 
+function formatFolderScaleTag(formattedScale) {
+  return formattedScale ? formattedScale.replace(/:/g, "-") : "1-?";
+}
+
+function appendScaleToFolderName(baseName, scaleTag) {
+  const cleanBase = sanitizeFolderSeg(baseName) || "Modelo";
+  if (cleanBase.toLowerCase().endsWith(`(${scaleTag.toLowerCase()})`)) return cleanBase;
+  return `${cleanBase} (${scaleTag})`;
+}
+
+function resolveUniqueFolder(catSeg, desiredName, extraReserved = new Set()) {
+  const existingLower = new Set(projects.map((p) => p.id.toLowerCase()));
+  for (const r of extraReserved) existingLower.add(r.toLowerCase());
+
+  let candidate = `${catSeg}/${desiredName}`;
+  if (!existingLower.has(candidate.toLowerCase())) {
+    extraReserved.add(candidate);
+    return candidate;
+  }
+
+  let n = 2;
+  while (existingLower.has(`${catSeg}/${desiredName} (${n})`.toLowerCase())) {
+    n++;
+  }
+  candidate = `${catSeg}/${desiredName} (${n})`;
+  extraReserved.add(candidate);
+  return candidate;
+}
+
 function getSelectOrNewValue(selId, inputId, fallback = "") {
   const sel = document.getElementById(selId);
   if (sel.value === "__new__") {
@@ -1031,7 +1060,7 @@ document.getElementById("catalogGrid").addEventListener("click", (e) => {
 });
 
 // =========================================================
-// IMPORTER (MODO ÚNICO E MODO EM LOTE)
+// IMPORTER (ESCALA OBRIGATÓRIA + NA PASTA + MODO EM LOTE)
 // =========================================================
 const impDropzone = document.getElementById("impDropzone");
 const impFilesInput = document.getElementById("impFilesInput");
@@ -1128,45 +1157,50 @@ document.getElementById("impClearCoverBtn").addEventListener("click", () => {
   document.getElementById("impCoverBox").innerHTML = `<span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">Auto das imagens</span>`;
 });
 
-function buildIndividualGroups(queue, catSeg) {
+function buildIndividualGroups(queue, catSeg, scaleTag) {
   const groups = new Map();
+  const reserved = new Set();
   for (const item of queue) {
     const baseName = item.file.name.replace(/\.[^/.]+$/, "");
-    const folderSeg = sanitizeFolderSeg(baseName) || "Modelo";
-    const targetFolder = `${catSeg}/${folderSeg}`;
-    if (!groups.has(targetFolder)) {
-      groups.set(targetFolder, { targetFolder, title: cleanTitle(baseName) || folderSeg, items: [] });
+    const key = `${catSeg}/${(sanitizeFolderSeg(baseName) || "Modelo").toLowerCase()}`;
+    if (!groups.has(key)) {
+      const folderName = appendScaleToFolderName(baseName, scaleTag);
+      const targetFolder = resolveUniqueFolder(catSeg, folderName, reserved);
+      groups.set(key, { targetFolder, title: cleanTitle(baseName) || folderName, items: [] });
     }
-    groups.get(targetFolder).items.push(item);
+    groups.get(key).items.push(item);
   }
   return Array.from(groups.values());
 }
 
-function getTargetImportFolder() {
+function getSingleTargetImportFolder(scaleTag) {
   const cat = sanitizeFolderSeg(getSelectOrNewValue("impCategorySelect", "impNewCategory", "Geral")) || "Geral";
-  const title = sanitizeFolderSeg(document.getElementById("impTitle").value) || "Novo-Papercraft";
-  return `${cat}/${title}`;
+  const rawTitle = document.getElementById("impTitle").value.trim() || "Novo-Papercraft";
+  const folderName = appendScaleToFolderName(rawTitle, scaleTag);
+  return resolveUniqueFolder(cat, folderName);
 }
 
 function updateImportPathPreview() {
   const preview = document.getElementById("impDestPreview");
   const titleInput = document.getElementById("impTitle");
   const cat = sanitizeFolderSeg(getSelectOrNewValue("impCategorySelect", "impNewCategory", "Geral")) || "Geral";
+  const formattedScale = formatScaleValue(document.getElementById("impScale").value);
+  const scaleTag = formatFolderScaleTag(formattedScale);
 
   if (impIndividualCheck.checked) {
     titleInput.disabled = true;
     titleInput.placeholder = "Automático: nome de cada arquivo";
     if (importQueue.length > 0) {
-      const groups = buildIndividualGroups(importQueue, cat);
+      const groups = buildIndividualGroups(importQueue, cat, scaleTag);
       const examples = groups.slice(0, 2).map((g) => `${g.targetFolder}/`).join("  •  ");
       preview.textContent = `${groups.length} pasta(s) em ${cat}/  →  ${examples}${groups.length > 2 ? " ..." : ""}`;
     } else {
-      preview.textContent = `${cat}/<Nome de cada arquivo>/`;
+      preview.textContent = `${cat}/<Nome de cada arquivo> (${scaleTag})/`;
     }
   } else {
     titleInput.disabled = false;
     titleInput.placeholder = "Ex: Capacete Homem de Ferro Mark 85";
-    preview.textContent = `${getTargetImportFolder()}/`;
+    preview.textContent = `${getSingleTargetImportFolder(scaleTag)}/`;
   }
 }
 
@@ -1175,6 +1209,7 @@ impIndividualCheck.addEventListener("change", () => {
   updateImportPathPreview();
 });
 document.getElementById("impTitle").addEventListener("input", updateImportPathPreview);
+document.getElementById("impScale").addEventListener("input", updateImportPathPreview);
 document.getElementById("impCategorySelect").addEventListener("change", () => {
   toggleNewInput("impCategorySelect", "impNewCategory");
   if (document.getElementById("impCategorySelect").value === "__new__") {
@@ -1197,11 +1232,22 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
 
   const individualMode = impIndividualCheck.checked;
   const singleTitle = document.getElementById("impTitle").value.trim();
-  if (!individualMode && !singleTitle) return showToast("Informe o título do modelo.");
+  if (!individualMode && !singleTitle) {
+    document.getElementById("impTitle").focus();
+    return showToast("Informe o título do modelo.");
+  }
+
+  const scaleInput = document.getElementById("impScale");
+  const formattedScale = formatScaleValue(scaleInput.value);
+  if (!formattedScale || Number(parseScaleInput(formattedScale)) <= 0) {
+    scaleInput.focus();
+    return showToast("Informe a escala do modelo (ex: 100, 87, 24).");
+  }
 
   const chosenCategory = getSelectOrNewValue("impCategorySelect", "impNewCategory", "Geral");
   const chosenCollection = getSelectOrNewValue("impCollectionSelect", "impNewCollection", "");
   const catSeg = sanitizeFolderSeg(chosenCategory) || "Geral";
+  const scaleTag = formatFolderScaleTag(formattedScale);
   const extractZip = document.getElementById("impExtractZip").checked ? "1" : "0";
   const removeZip = document.getElementById("impRemoveZip").checked ? "1" : "0";
 
@@ -1210,7 +1256,7 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
     collection: chosenCollection,
     status: document.getElementById("impStatus").value,
     difficulty: document.getElementById("impDifficulty").value,
-    scale: formatScaleValue(document.getElementById("impScale").value),
+    scale: formattedScale,
     pages: document.getElementById("impPages").value.trim(),
     pagesDone: "",
     paperType: document.getElementById("impPaperType").value.trim(),
@@ -1221,8 +1267,8 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
   };
 
   const batches = individualMode
-    ? buildIndividualGroups(importQueue, catSeg)
-    : [{ targetFolder: getTargetImportFolder(), title: singleTitle, items: importQueue }];
+    ? buildIndividualGroups(importQueue, catSeg, scaleTag)
+    : [{ targetFolder: getSingleTargetImportFolder(scaleTag), title: singleTitle, items: importQueue }];
 
   const totalFiles = importQueue.length;
   let uploadedSoFar = 0;
@@ -1294,8 +1340,8 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
 
     showToast(
       batches.length > 1
-        ? `${batches.length} modelos importados em "${chosenCategory}" com sucesso!`
-        : `"${batches[0].title}" importado e catalogado!`
+        ? `${batches.length} modelos importados em "${chosenCategory}" (${formattedScale})!`
+        : `"${batches[0].title}" (${formattedScale}) importado e catalogado!`
     );
     switchView("catalog");
   } catch (err) {
