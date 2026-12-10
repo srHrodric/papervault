@@ -602,8 +602,14 @@
 
         <div class="files-box">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-            <strong style="font-size: 0.9rem;">Arquivos na Pasta do Projeto</strong>
-            <span style="font-size: 0.76rem; color: var(--text-muted);" id="modalFilesHint"></span>
+            <div>
+              <strong style="font-size: 0.9rem;">Arquivos na Pasta do Projeto</strong>
+              <span style="font-size: 0.76rem; color: var(--text-muted); margin-left: 8px;" id="modalFilesHint"></span>
+            </div>
+            <label class="btn btn-primary btn-sm" id="modalAddFilesLabel" style="cursor: pointer;">
+              + Adicionar Arquivos
+              <input type="file" id="modalAddFilesInput" multiple hidden />
+            </label>
           </div>
           <div class="file-list" id="modalFileList"></div>
         </div>

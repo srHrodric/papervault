@@ -2,6 +2,18 @@ $ErrorActionPreference = "Stop"
 $rootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootNorm = [System.IO.Path]::GetFullPath($rootDir).TrimEnd('\', '/')
 $rootName = Split-Path -Leaf $rootNorm
+if ([string]::IsNullOrWhiteSpace($rootName)) { $rootName = $rootNorm }
+$rootPrefixLen = $rootNorm.Length + 1
+
+# Backup inicial ao abrir o servidor
+$startupCatFile = Join-Path $rootNorm "catalogo.json"
+$startupBackupFile = Join-Path $rootNorm "catalogo.backup.json"
+if (Test-Path -LiteralPath $startupCatFile) {
+    try {
+        Copy-Item -LiteralPath $startupCatFile -Destination $startupBackupFile -Force
+        Write-Host "Backup inicial criado em catalogo.backup.json"
+    } catch {}
+}
 
 $listener = New-Object System.Net.HttpListener
 $port = 8765
@@ -53,6 +65,11 @@ function Get-MimeType($path) {
     }
 }
 
+function Escape-JsonStr($s) {
+    if ([string]::IsNullOrEmpty($s)) { return "" }
+    return $s.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
+}
+
 function Send-Json($response, $statusCode, $jsonText) {
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonText)
     $response.StatusCode = $statusCode
@@ -62,11 +79,14 @@ function Send-Json($response, $statusCode, $jsonText) {
     $response.Close()
 }
 
-function Send-StaticFile($response, $filePath) {
+function Send-StaticFile($response, $filePath, $cacheSeconds = 0) {
     if ($filePath -and (Test-Path -LiteralPath $filePath -PathType Leaf)) {
         $bytes = [System.IO.File]::ReadAllBytes($filePath)
         $response.StatusCode = 200
         $response.ContentType = Get-MimeType $filePath
+        if ($cacheSeconds -gt 0) {
+            $response.Headers["Cache-Control"] = "public, max-age=$cacheSeconds"
+        }
         $response.ContentLength64 = $bytes.Length
         $response.OutputStream.Write($bytes, 0, $bytes.Length)
     } else {
@@ -113,6 +133,26 @@ $ignoreRootFiles = @(
     "thumbs.db", ".ds_store", "desktop.ini"
 )
 
+function Collect-FilesFast($dirInfo, $list, [bool]$skipCovers = $false) {
+    try {
+        foreach ($f in $dirInfo.EnumerateFiles()) {
+            $lowerName = $f.Name.ToLowerInvariant()
+            if ($lowerName -eq "thumbs.db" -or $lowerName -eq ".ds_store" -or $lowerName -eq "desktop.ini") { continue }
+            if ($skipCovers -and $lowerName -eq "_capa.webp") { continue }
+            $rel = $f.FullName.Substring($rootPrefixLen) -replace '\\', '/'
+            if ($rel -notmatch '/' -and $ignoreRootFiles -contains $lowerName) { continue }
+            $list.Add($f)
+        }
+    } catch {}
+    try {
+        foreach ($sub in $dirInfo.EnumerateDirectories()) {
+            $subLower = $sub.Name.ToLowerInvariant()
+            if ($subLower -eq '$recycle.bin' -or $subLower -eq 'system volume information') { continue }
+            Collect-FilesFast $sub $list $skipCovers
+        }
+    } catch {}
+}
+
 $script:running = $true
 
 try {
@@ -133,12 +173,17 @@ try {
                 Send-StaticFile $res (Join-Path $rootNorm "app.js")
             }
             elseif ($req.HttpMethod -eq "GET" -and $rawPath -eq "/api/ping") {
-                $payload = @{ ok = $true; rootName = $rootName } | ConvertTo-Json -Compress
+                $payload = '{"ok":true,"rootName":"' + (Escape-JsonStr $rootName) + '"}'
                 Send-Json $res 200 $payload
             }
             elseif ($req.HttpMethod -eq "POST" -and $rawPath -eq "/api/shutdown") {
+                $catFile = Join-Path $rootNorm "catalogo.json"
+                $backupFile = Join-Path $rootNorm "catalogo.backup.json"
+                if (Test-Path -LiteralPath $catFile) {
+                    Copy-Item -LiteralPath $catFile -Destination $backupFile -Force
+                }
                 $script:running = $false
-                Send-Json $res 200 '{"ok":true}'
+                Send-Json $res 200 '{"ok":true,"backedUp":true}'
             }
             elseif ($req.HttpMethod -eq "GET" -and $rawPath -eq "/api/catalog") {
                 $catFile = Join-Path $rootNorm "catalogo.json"
@@ -146,59 +191,56 @@ try {
                     $json = [System.IO.File]::ReadAllText($catFile, [System.Text.Encoding]::UTF8)
                     Send-Json $res 200 $json
                 } else {
-                    Send-Json $res 200 '{"version":1,"ignoredIds":[],"projects":[]}'
+                    Send-Json $res 200 '{"version":1,"ignoredIds":[],"ignoredDupHashes":[],"projects":[]}'
                 }
             }
             elseif ($req.HttpMethod -eq "POST" -and $rawPath -eq "/api/catalog") {
                 $body = Read-BodyText $req
                 $catFile = Join-Path $rootNorm "catalogo.json"
-                $backupFile = Join-Path $rootNorm "catalogo.backup.json"
-
-                if (Test-Path -LiteralPath $catFile) {
-                    Copy-Item -LiteralPath $catFile -Destination $backupFile -Force
-                }
-
                 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
                 [System.IO.File]::WriteAllText($catFile, $body, $utf8NoBom)
                 Send-Json $res 200 '{"ok":true}'
             }
             elseif ($req.HttpMethod -eq "GET" -and $rawPath -eq "/api/scan") {
-                $items = New-Object System.Collections.Generic.List[object]
-                $allFiles = Get-ChildItem -LiteralPath $rootNorm -Recurse -File -Force -ErrorAction SilentlyContinue
-                foreach ($f in $allFiles) {
-                    $rel = $f.FullName.Substring($rootNorm.Length + 1) -replace '\\', '/'
-                    $lowerName = $f.Name.ToLowerInvariant()
-                    if ($rel -notmatch '/' -and $ignoreRootFiles -contains $lowerName) { continue }
-                    if ($lowerName -eq "thumbs.db" -or $lowerName -eq ".ds_store" -or $lowerName -eq "desktop.ini") { continue }
+                $fileList = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+                $rootInfo = New-Object System.IO.DirectoryInfo($rootNorm)
+                Collect-FilesFast $rootInfo $fileList $false
 
-                    $items.Add(@{
-                        relPath = $rel
-                        name = $f.Name
-                        size = [long]$f.Length
-                        lastModified = ([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeMilliseconds()
-                    })
+                $sb = New-Object System.Text.StringBuilder 32768
+                [void]$sb.Append('{"ok":true,"rootName":"')
+                [void]$sb.Append((Escape-JsonStr $rootName))
+                [void]$sb.Append('","files":[')
+
+                $first = $true
+                foreach ($f in $fileList) {
+                    if (-not $first) { [void]$sb.Append(',') }
+                    $first = $false
+                    $rel = $f.FullName.Substring($rootPrefixLen) -replace '\\', '/'
+                    $ms = ([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeMilliseconds()
+                    [void]$sb.Append('{"relPath":"')
+                    [void]$sb.Append((Escape-JsonStr $rel))
+                    [void]$sb.Append('","name":"')
+                    [void]$sb.Append((Escape-JsonStr $f.Name))
+                    [void]$sb.Append('","size":')
+                    [void]$sb.Append($f.Length)
+                    [void]$sb.Append(',"lastModified":')
+                    [void]$sb.Append($ms)
+                    [void]$sb.Append('}')
                 }
-                $obj = @{
-                    ok = $true
-                    rootName = $rootName
-                    files = $items.ToArray()
-                }
-                $json = $obj | ConvertTo-Json -Depth 4 -Compress
-                Send-Json $res 200 $json
+                [void]$sb.Append(']}')
+                Send-Json $res 200 $sb.ToString()
             }
             elseif ($req.HttpMethod -eq "GET" -and $rawPath -eq "/api/duplicates") {
-                $bySize = @{}
-                $allFiles = Get-ChildItem -LiteralPath $rootNorm -Recurse -File -Force -ErrorAction SilentlyContinue
-                foreach ($f in $allFiles) {
-                    if ($f.Length -le 0) { continue }
-                    $rel = $f.FullName.Substring($rootNorm.Length + 1) -replace '\\', '/'
-                    $lowerName = $f.Name.ToLowerInvariant()
-                    if ($rel -notmatch '/' -and $ignoreRootFiles -contains $lowerName) { continue }
-                    if ($lowerName -eq "thumbs.db" -or $lowerName -eq ".ds_store" -or $lowerName -eq "desktop.ini") { continue }
+                $fileList = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+                $rootInfo = New-Object System.IO.DirectoryInfo($rootNorm)
+                Collect-FilesFast $rootInfo $fileList $true
 
+                $bySize = @{}
+                foreach ($f in $fileList) {
+                    if ($f.Length -le 0) { continue }
                     $key = [string]$f.Length
                     if (-not $bySize.ContainsKey($key)) {
-                        $bySize[$key] = New-Object System.Collections.Generic.List[object]
+                        $bySize[$key] = New-Object System.Collections.Generic.List[System.IO.FileInfo]
                     }
                     $bySize[$key].Add($f)
                 }
@@ -211,41 +253,86 @@ try {
                         try {
                             $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
                             if (-not $byHash.ContainsKey($h)) {
-                                $byHash[$h] = New-Object System.Collections.Generic.List[object]
+                                $byHash[$h] = New-Object System.Collections.Generic.List[System.IO.FileInfo]
                             }
-                            $rel = $f.FullName.Substring($rootNorm.Length + 1) -replace '\\', '/'
-                            $dirPart = if ($rel -match '/') { ($rel -replace '/[^/]+$', '') } else { "(Raiz)" }
-                            $byHash[$h].Add(@{
-                                relPath = $rel
-                                name = $f.Name
-                                folder = $dirPart
-                                size = [long]$f.Length
-                                lastModified = ([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeMilliseconds()
-                            })
+                            $byHash[$h].Add($f)
                         } catch {}
                     }
                 }
 
-                $groups = New-Object System.Collections.Generic.List[object]
+                $sb = New-Object System.Text.StringBuilder 8192
                 [long]$wastedBytes = 0
+                $groupsSb = New-Object System.Text.StringBuilder 8192
+                $firstGroup = $true
+
                 foreach ($hKey in $byHash.Keys) {
                     $gFiles = $byHash[$hKey]
                     if ($gFiles.Count -lt 2) { continue }
-                    $itemSize = [long]$gFiles[0].size
+                    $itemSize = [long]$gFiles[0].Length
                     $wastedBytes += ($itemSize * ($gFiles.Count - 1))
-                    $groups.Add(@{
-                        hash = $hKey
-                        size = $itemSize
-                        files = $gFiles.ToArray()
-                    })
+
+                    if (-not $firstGroup) { [void]$groupsSb.Append(',') }
+                    $firstGroup = $false
+                    [void]$groupsSb.Append('{"hash":"')
+                    [void]$groupsSb.Append((Escape-JsonStr $hKey))
+                    [void]$groupsSb.Append('","size":')
+                    [void]$groupsSb.Append($itemSize)
+                    [void]$groupsSb.Append(',"files":[')
+
+                    $firstFile = $true
+                    foreach ($gf in $gFiles) {
+                        if (-not $firstFile) { [void]$groupsSb.Append(',') }
+                        $firstFile = $false
+                        $rel = $gf.FullName.Substring($rootPrefixLen) -replace '\\', '/'
+                        $dirPart = if ($rel -match '/') { ($rel -replace '/[^/]+$', '') } else { "(Raiz)" }
+                        [void]$groupsSb.Append('{"relPath":"')
+                        [void]$groupsSb.Append((Escape-JsonStr $rel))
+                        [void]$groupsSb.Append('","name":"')
+                        [void]$groupsSb.Append((Escape-JsonStr $gf.Name))
+                        [void]$groupsSb.Append('","folder":"')
+                        [void]$groupsSb.Append((Escape-JsonStr $dirPart))
+                        [void]$groupsSb.Append('","size":')
+                        [void]$groupsSb.Append($gf.Length)
+                        [void]$groupsSb.Append('}')
+                    }
+                    [void]$groupsSb.Append(']}')
                 }
 
-                $resp = @{
-                    ok = $true
-                    wastedBytes = $wastedBytes
-                    groups = $groups.ToArray()
-                } | ConvertTo-Json -Depth 5 -Compress
-                Send-Json $res 200 $resp
+                [void]$sb.Append('{"ok":true,"wastedBytes":')
+                [void]$sb.Append($wastedBytes)
+                [void]$sb.Append(',"groups":[')
+                [void]$sb.Append($groupsSb.ToString())
+                [void]$sb.Append(']}')
+                Send-Json $res 200 $sb.ToString()
+            }
+            elseif ($req.HttpMethod -eq "POST" -and $rawPath -eq "/api/save-cover") {
+                $q = Parse-Utf8Query $req.RawUrl
+                $folderParam = $q["folder"] + ""
+                $safeFolderSegs = ($folderParam -split '[/\\]') | Where-Object { $_ -and $_ -ne "." -and $_ -ne ".." } | ForEach-Object {
+                    ($_ -replace '[:*?"<>|]', '_').Trim()
+                }
+                if (-not $safeFolderSegs) {
+                    Send-Json $res 400 '{"ok":false,"error":"Pasta invalida."}'
+                    continue
+                }
+                $relFolder = ($safeFolderSegs -join '\')
+                $targetDir = [System.IO.Path]::GetFullPath((Join-Path $rootNorm $relFolder))
+                if (-not $targetDir.StartsWith($rootNorm + "\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                    Send-Json $res 403 '{"ok":false,"error":"Caminho nao permitido."}'
+                    continue
+                }
+                if (-not (Test-Path -LiteralPath $targetDir)) {
+                    New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+                }
+                $coverFile = Join-Path $targetDir "_capa.webp"
+                $fs = [System.IO.File]::Create($coverFile)
+                try {
+                    $req.InputStream.CopyTo($fs)
+                } finally {
+                    $fs.Close()
+                }
+                $relUrlPath = ($safeFolderSegs -join '/') + "/_capa.webp"
+                Send-Json $res 200 ('{"ok":true,"relPath":"' + (Escape-JsonStr $relUrlPath) + '"}')
             }
             elseif ($req.HttpMethod -eq "POST" -and $rawPath -eq "/api/delete-files") {
                 $data = (Read-BodyText $req) | ConvertFrom-Json
@@ -278,8 +365,7 @@ try {
                     }
                 }
 
-                $resp = @{ ok = $true; deleted = $deletedCount } | ConvertTo-Json -Compress
-                Send-Json $res 200 $resp
+                Send-Json $res 200 ('{"ok":true,"deleted":' + $deletedCount + '}')
             }
             elseif ($req.HttpMethod -eq "POST" -and $rawPath -eq "/api/open-folder") {
                 $data = (Read-BodyText $req) | ConvertFrom-Json
@@ -294,7 +380,7 @@ try {
                     Start-Process "explorer.exe" -ArgumentList "`"$targetDir`""
                     Send-Json $res 200 '{"ok":true}'
                 } else {
-                    Send-Json $res 404 '{"ok":false,"error":"Pasta nao encontrada no HD."}'
+                    Send-Json $res 404 '{"ok":false,"error":"Pasta nao encontrada."}'
                 }
             }
             elseif ($req.HttpMethod -eq "POST" -and $rawPath -eq "/api/extract-zip") {
@@ -305,7 +391,7 @@ try {
                     continue
                 }
                 if ([System.IO.Path]::GetExtension($targetFile).ToLowerInvariant() -ne ".zip") {
-                    Send-Json $res 400 '{"ok":false,"error":"Apenas arquivos .zip sao suportados para extracao."}'
+                    Send-Json $res 400 '{"ok":false,"error":"Apenas arquivos .zip sao suportados."}'
                     continue
                 }
 
@@ -413,17 +499,14 @@ try {
                     }
                 }
 
-                $respObj = @{
-                    ok = $true
-                    folder = ($safeFolderSegs -join '/')
-                    extracted = $extracted
-                } | ConvertTo-Json -Compress
-                Send-Json $res 200 $respObj
+                $respJson = '{"ok":true,"folder":"' + (Escape-JsonStr ($safeFolderSegs -join '/')) + '","extracted":' + ($extracted.ToString().ToLower()) + '}'
+                Send-Json $res 200 $respJson
             }
             elseif ($req.HttpMethod -eq "GET" -and $rawPath.StartsWith("/files/")) {
                 $relRaw = [System.Uri]::UnescapeDataString($rawPath.Substring(7))
                 $targetFile = Resolve-SafePath $relRaw
-                Send-StaticFile $res $targetFile
+                $cacheSec = if ($relRaw.ToLowerInvariant().EndsWith("/_capa.webp")) { 86400 } else { 0 }
+                Send-StaticFile $res $targetFile $cacheSec
             }
             else {
                 $res.StatusCode = 404
@@ -431,8 +514,7 @@ try {
             }
         } catch {
             try {
-                $errJson = @{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
-                Send-Json $res 500 $errJson
+                Send-Json $res 500 ('{"ok":false,"error":"' + (Escape-JsonStr $_.Exception.Message) + '"}')
             } catch {}
         }
     }

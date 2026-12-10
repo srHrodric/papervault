@@ -18,14 +18,20 @@ let ignoredDupHashes = [];
 let dashboardSummary = null;
 let projectFilesMap = new Map();
 let editingProjectId = null;
-let draftCoverDataUrl = "";
+
+let draftCoverUrl = "";
+let draftCoverBlob = null;
+let draftCoverRemoved = false;
+
 let importQueue = [];
-let importCustomCover = "";
+let importCustomCoverBlob = null;
+let importCustomCoverPreview = "";
+
 let catalogVisibleLimit = PAGE_SIZE;
 let duplicateGroups = [];
 
 // =========================================================
-// GLOBAL LOADBAR (PARA MÍDIAS LENTAS / PENDRIVE)
+// GLOBAL LOADBAR
 // =========================================================
 let loaderNudgeTimer = null;
 let loaderHideTimer = null;
@@ -56,11 +62,11 @@ function setGlobalLoader(text, pct, autoNudgeMax = null) {
       } else {
         clearInterval(loaderNudgeTimer);
       }
-    }, 350);
+    }, 320);
   }
 }
 
-function hideGlobalLoader(completeFirst = true) {
+function hideGlobalLoader(completeFirst = true, doneText = "Concluído!") {
   clearInterval(loaderNudgeTimer);
   clearTimeout(loaderHideTimer);
   const wrap = document.getElementById("globalLoader");
@@ -69,13 +75,13 @@ function hideGlobalLoader(completeFirst = true) {
   const fillEl = document.getElementById("globalLoaderFill");
 
   if (completeFirst) {
-    textEl.textContent = "Concluído!";
+    textEl.textContent = doneText;
     pctEl.textContent = "100%";
     fillEl.style.width = "100%";
     loaderHideTimer = setTimeout(() => {
       wrap.classList.remove("show");
       fillEl.style.width = "0%";
-    }, 320);
+    }, 350);
   } else {
     wrap.classList.remove("show");
     fillEl.style.width = "0%";
@@ -171,6 +177,69 @@ function encodeRelPath(rel) { return rel.split("/").map(encodeURIComponent).join
 function sanitizeFolderSeg(str) { return (str || "").replace(/[\\/:*?"<>|]/g, "_").trim(); }
 
 // =========================================================
+// WEBP COVER HELPERS
+// =========================================================
+function imageSourceToWebpBlob(srcOrFile, maxWidth = 360, quality = 0.72) {
+  return new Promise((resolve) => {
+    const isFile = srcOrFile instanceof File || srcOrFile instanceof Blob;
+    const url = isFile ? URL.createObjectURL(srcOrFile) : srcOrFile;
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => {
+          if (isFile) URL.revokeObjectURL(url);
+          resolve(blob || null);
+        }, "image/webp", quality);
+      } catch {
+        if (isFile) URL.revokeObjectURL(url);
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      if (isFile) URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result || "");
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function uploadCoverWebp(folderId, blob) {
+  if (!blob || !folderId || folderId === "__root__") return "";
+  const res = await fetch(`/api/save-cover?folder=${encodeURIComponent(folderId)}`, {
+    method: "POST",
+    body: blob
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) return "";
+  return `/files/${encodeRelPath(data.relPath)}?v=${Date.now()}`;
+}
+
+async function deleteCoverWebp(folderId) {
+  if (!folderId || folderId === "__root__" || !serverOnline) return;
+  try {
+    await fetch("/api/delete-files", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ relPaths: [`${folderId}/_capa.webp`] })
+    });
+  } catch {}
+}
+
+// =========================================================
 // SERVER SYNC & ACTIONS
 // =========================================================
 async function syncFromServer(showNotify = false) {
@@ -218,22 +287,39 @@ async function syncFromServer(showNotify = false) {
 }
 
 async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
-  const validFiles = rawFiles.map((f) => {
+  const validFiles = [];
+  const coverFilesByDir = new Map();
+
+  for (const f of rawFiles) {
     const parts = f.relPath.split("/").filter(Boolean);
     const dirPath = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
     const lower = f.name.toLowerCase();
+
+    if (lower === "_capa.webp" && dirPath) {
+      coverFilesByDir.set(dirPath, f.relPath);
+      continue;
+    }
+
     const ext = lower.includes(".") ? lower.split(".").pop() : "sem_ext";
-    return {
+    validFiles.push({
       name: f.name, relPath: f.relPath, dirPath,
       size: Number(f.size) || 0, lastModified: Number(f.lastModified) || 0,
       ext, cat: getCategoryType(ext), url: "/files/" + encodeRelPath(f.relPath)
-    };
-  });
+    });
+  }
 
   const filesByDir = new Map();
+  const ancestorDirsWithFiles = new Set();
   for (const f of validFiles) {
     if (!filesByDir.has(f.dirPath)) filesByDir.set(f.dirPath, []);
     filesByDir.get(f.dirPath).push(f);
+
+    if (f.dirPath) {
+      const segs = f.dirPath.split("/");
+      for (let i = 1; i <= segs.length; i++) {
+        ancestorDirsWithFiles.add(segs.slice(0, i).join("/"));
+      }
+    }
   }
 
   const diskMap = new Map();
@@ -257,8 +343,7 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
 
   for (const existingId of Array.from(diskMap.keys()).sort((a, b) => a.split("/").length - b.split("/").length)) {
     if (existingId === "__root__" || ignoredSet.has(existingId)) continue;
-    const hasFilesInside = validFiles.some((f) => f.dirPath === existingId || f.dirPath.startsWith(existingId + "/"));
-    if (hasFilesInside && !hasAncestor(existingId, projectDirs)) {
+    if (ancestorDirsWithFiles.has(existingId) && !hasAncestor(existingId, projectDirs)) {
       projectDirs.add(existingId);
     }
   }
@@ -316,8 +401,13 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
     const defCat = id !== "__root__" && parts.length >= 2 ? cleanTitle(parts[0]) : "Geral";
 
     if (existing) {
+      let coverVal = existing.cover || "";
+      if (!coverVal && coverFilesByDir.has(id)) {
+        coverVal = "/files/" + encodeRelPath(coverFilesByDir.get(id));
+      }
       finalProjects.push({
         ...existing,
+        cover: coverVal,
         collection: existing.collection || "",
         folderPath: id === "__root__" ? "(Raiz)" : id,
         missingOnDisk: false,
@@ -325,12 +415,13 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
       });
     } else {
       newCount++;
+      const diskCover = coverFilesByDir.has(id) ? ("/files/" + encodeRelPath(coverFilesByDir.get(id))) : "";
       finalProjects.push({
         id, title: defTitle,
         folderPath: id === "__root__" ? "(Raiz)" : id,
         category: defCat, collection: "", status: "Novo", difficulty: "", scale: "",
         pages: "", pagesDone: "", paperType: "",
-        tags: [], notes: "", cover: "", missingOnDisk: false,
+        tags: [], notes: "", cover: diskCover, missingOnDisk: false,
         stats: { files: pFiles.length, size, pdo, pdf, img, zip, other },
         createdAt: nowIso, updatedAt: nowIso
       });
@@ -344,24 +435,43 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
     }
   }
 
-  const needCovers = finalProjects.filter((p) => !p.cover && !p.missingOnDisk);
-  let generatedCover = false;
-  for (let i = 0; i < needCovers.length; i++) {
-    const p = needCovers[i];
-    const pct = 68 + Math.round(((i + 1) / needCovers.length) * 24);
-    setGlobalLoader(`Gerando capas (${i + 1}/${needCovers.length}): ${p.title}`, pct);
-    const bestImg = pickBestCoverImage(projectFilesMap.get(p.id) || []);
-    if (bestImg) {
-      p.cover = await compressImageFromUrl(bestImg.url, 440, 0.72);
-      if (p.cover) generatedCover = true;
+  const toMigrateOrGen = finalProjects.filter((p) => {
+    if (p.missingOnDisk || p.id === "__root__") return false;
+    if (p.cover && p.cover.startsWith("data:image/")) return true;
+    if (!p.cover && pickBestCoverImage(projectFilesMap.get(p.id) || [])) return true;
+    return false;
+  });
+
+  let coversUpdated = false;
+  for (let i = 0; i < toMigrateOrGen.length; i++) {
+    const p = toMigrateOrGen[i];
+    const pct = 68 + Math.round(((i + 1) / toMigrateOrGen.length) * 24);
+    setGlobalLoader(`Otimizando capas WebP (${i + 1}/${toMigrateOrGen.length}): ${p.title}`, pct);
+
+    let src = "";
+    if (p.cover && p.cover.startsWith("data:image/")) {
+      src = p.cover;
+    } else {
+      const bestImg = pickBestCoverImage(projectFilesMap.get(p.id) || []);
+      if (bestImg) src = bestImg.url;
+    }
+    if (!src) continue;
+
+    const blob = await imageSourceToWebpBlob(src, 360, 0.72);
+    if (blob) {
+      const savedUrl = await uploadCoverWebp(p.id, blob);
+      if (savedUrl) {
+        p.cover = savedUrl;
+        coversUpdated = true;
+      }
     }
   }
 
   projects = finalProjects;
   dashboardSummary = buildDashboardSummary(currentRootName, validFiles, nowIso);
 
-  if (newCount > 0 || missingCount > 0 || generatedCover || diskProjects.length === 0) {
-    setGlobalLoader("Salvando catalogo.json na mídia...", 95);
+  if (newCount > 0 || missingCount > 0 || coversUpdated || diskProjects.length === 0) {
+    setGlobalLoader("Salvando catalogo.json...", 95);
     await saveCatalogToDisk(false);
   }
 
@@ -381,11 +491,12 @@ async function saveCatalogToDisk(notify = true) {
     projects
   };
   const res = await fetch("/api/catalog", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload, null, 2)
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
   });
   if (!res.ok) throw new Error("Erro ao gravar catalogo.json");
-  if (notify) showToast("Salvo no catalogo.json (backup atualizado)!");
+  if (notify) showToast("Salvo no catalogo.json!");
   return true;
 }
 
@@ -428,13 +539,23 @@ document.getElementById("openRootExplorerBtn").addEventListener("click", () => o
 
 document.getElementById("shutdownBtn").addEventListener("click", async () => {
   if (!serverOnline) return;
-  try { await fetch("/api/shutdown", { method: "POST" }); } catch {}
+  const shutBtn = document.getElementById("shutdownBtn");
+  shutBtn.disabled = true;
+  shutBtn.textContent = "Fazendo backup...";
+  setGlobalLoader("Fazendo backup do catalogo.json e encerrando servidor, aguarde...", 45, 92);
+
+  try {
+    await fetch("/api/shutdown", { method: "POST" });
+  } catch {}
+
   serverOnline = false;
+  hideGlobalLoader(true, "Backup salvo e servidor encerrado!");
   document.getElementById("statusDot").className = "dot offline";
   document.getElementById("statusText").textContent = "Servidor encerrado";
-  document.getElementById("statusFolder").textContent = "Você pode fechar esta aba.";
+  document.getElementById("statusFolder").textContent = "Backup salvo. Pode fechar esta aba.";
   document.getElementById("offlineBanner").classList.add("show");
-  showToast("Servidor local encerrado com segurança.");
+  shutBtn.textContent = "Servidor Encerrado";
+  showToast("Backup salvo em catalogo.backup.json e servidor desligado!");
 });
 
 document.getElementById("restoreIgnoredBtn").addEventListener("click", async () => {
@@ -458,29 +579,6 @@ function pickBestCoverImage(files) {
     return a.name.localeCompare(b.name);
   });
   return imgs[0];
-}
-
-function compressImageFromUrl(srcUrl, maxWidth = 440, quality = 0.72) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL("image/jpeg", quality));
-      } catch { resolve(""); }
-    };
-    img.onerror = () => resolve("");
-    img.src = srcUrl;
-  });
-}
-
-function compressImageFromFile(file, maxWidth = 440, quality = 0.75) {
-  const url = URL.createObjectURL(file);
-  return compressImageFromUrl(url, maxWidth, quality).then((res) => { URL.revokeObjectURL(url); return res; });
 }
 
 function buildDashboardSummary(rootName, validFiles, scannedAt) {
@@ -522,7 +620,7 @@ function refreshAllUI() {
   if (serverOnline) {
     document.getElementById("statusDot").className = "dot online";
     document.getElementById("statusText").textContent = "Conectado à mídia";
-    document.getElementById("statusFolder").textContent = `${currentRootName} (Auto-save + Backup)`;
+    document.getElementById("statusFolder").textContent = `${currentRootName} (Capas WebP)`;
   }
   if (dashboardSummary?.scannedAt) {
     const dt = new Date(dashboardSummary.scannedAt);
@@ -543,7 +641,7 @@ function renderDashboard() {
   document.getElementById("kpiCatalogTotal").textContent = projects.length;
   document.getElementById("kpiCatalogSub").textContent = `${novo} novo(s) • ${done} concluído(s)`;
   document.getElementById("kpiTotalFiles").textContent = d.totalFiles;
-  document.getElementById("kpiFilesSub").textContent = `${d.totalFolders} pastas no HD`;
+  document.getElementById("kpiFilesSub").textContent = `${d.totalFolders} pastas na mídia`;
   const pdo = d.categories.pdo.count, pdf = d.categories.pdf.count;
   document.getElementById("kpiTemplates").textContent = pdo + pdf;
   document.getElementById("kpiTemplatesSub").textContent = `${pdo} .pdo / ${pdf} .pdf`;
@@ -1148,12 +1246,19 @@ document.getElementById("impClearFilesBtn").addEventListener("click", () => { im
 document.getElementById("impCustomCoverInput").addEventListener("change", async (e) => {
   const f = e.target.files?.[0];
   if (!f) return;
-  importCustomCover = await compressImageFromFile(f, 440, 0.75);
-  document.getElementById("impCoverBox").innerHTML = importCustomCover ? `<img src="${importCustomCover}" alt="Capa" />` : `<span style="color: var(--text-muted); font-size: 0.72rem;">Auto</span>`;
+  const blob = await imageSourceToWebpBlob(f, 360, 0.75);
+  if (blob) {
+    if (importCustomCoverPreview) URL.revokeObjectURL(importCustomCoverPreview);
+    importCustomCoverBlob = blob;
+    importCustomCoverPreview = URL.createObjectURL(blob);
+    document.getElementById("impCoverBox").innerHTML = `<img src="${importCustomCoverPreview}" alt="Capa" />`;
+  }
   e.target.value = "";
 });
 document.getElementById("impClearCoverBtn").addEventListener("click", () => {
-  importCustomCover = "";
+  if (importCustomCoverPreview) URL.revokeObjectURL(importCustomCoverPreview);
+  importCustomCoverBlob = null;
+  importCustomCoverPreview = "";
   document.getElementById("impCoverBox").innerHTML = `<span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">Auto das imagens</span>`;
 });
 
@@ -1262,7 +1367,6 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
     paperType: document.getElementById("impPaperType").value.trim(),
     tags: document.getElementById("impTags").value.split(",").map((t) => t.trim()).filter(Boolean),
     notes: document.getElementById("impNotes").value.trim(),
-    cover: importCustomCover || "",
     missingOnDisk: false
   };
 
@@ -1286,7 +1390,7 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
 
     for (const batch of batches) {
       for (const item of batch.items) {
-        const pct = Math.round((uploadedSoFar / totalFiles) * 90);
+        const pct = Math.round((uploadedSoFar / totalFiles) * 85);
         const msg = `Enviando ${uploadedSoFar + 1} de ${totalFiles}: ${item.file.name}`;
         progText.textContent = msg;
         progFill.style.width = `${pct}%`;
@@ -1300,11 +1404,17 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
         uploadedSoFar++;
       }
 
+      let customCoverUrl = "";
+      if (importCustomCoverBlob) {
+        customCoverUrl = await uploadCoverWebp(batch.targetFolder, importCustomCoverBlob);
+      }
+
       const newEntry = {
         id: batch.targetFolder,
         title: batch.title,
         folderPath: batch.targetFolder,
         ...sharedMeta,
+        cover: customCoverUrl,
         createdAt: nowIso,
         updatedAt: nowIso
       };
@@ -1316,7 +1426,7 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
 
     progFill.style.width = "100%";
     progText.textContent = "Atualizando catalogo.json...";
-    setGlobalLoader("Atualizando catalogo.json na mídia...", 95);
+    setGlobalLoader("Atualizando catalogo.json na mídia...", 92);
 
     await saveCatalogToDisk(false);
     document.getElementById("impNewCategory").value = "";
@@ -1327,7 +1437,9 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
     toggleNewInput("impCollectionSelect", "impNewCollection");
 
     importQueue = [];
-    importCustomCover = "";
+    if (importCustomCoverPreview) URL.revokeObjectURL(importCustomCoverPreview);
+    importCustomCoverBlob = null;
+    importCustomCoverPreview = "";
     renderImportQueue();
     document.getElementById("impCoverBox").innerHTML = `<span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">Auto das imagens</span>`;
     document.getElementById("impTitle").value = "";
@@ -1361,15 +1473,27 @@ const projectModal = document.getElementById("projectModal");
 const removePanel = document.getElementById("removePanel");
 const askRemoveBtn = document.getElementById("askRemoveBtn");
 
+function revokeDraftPreview() {
+  if (draftCoverUrl && draftCoverUrl.startsWith("blob:")) {
+    URL.revokeObjectURL(draftCoverUrl);
+  }
+}
+
 function openProjectModal(projectId) {
   const proj = projects.find((p) => p.id === projectId);
   if (!proj) return;
 
+  revokeDraftPreview();
   editingProjectId = projectId;
-  draftCoverDataUrl = proj.cover || "";
+  draftCoverUrl = proj.cover || "";
+  draftCoverBlob = null;
+  draftCoverRemoved = false;
 
   removePanel.classList.remove("show");
   askRemoveBtn.style.display = "inline-flex";
+
+  const canModifyFiles = serverOnline && !proj.missingOnDisk && proj.id !== "__root__";
+  document.getElementById("modalAddFilesLabel").style.display = canModifyFiles ? "inline-flex" : "none";
 
   document.getElementById("modalHeading").textContent = proj.title;
   document.getElementById("modalPath").textContent = `Pasta: ${proj.folderPath}`;
@@ -1391,7 +1515,7 @@ function openProjectModal(projectId) {
   document.getElementById("editMoveFolder").checked = false;
   updateMoveFolderVisibility();
 
-  renderModalCover(draftCoverDataUrl);
+  renderModalCover(draftCoverUrl);
   renderModalFiles(proj);
   projectModal.classList.add("open");
 }
@@ -1444,10 +1568,53 @@ function renderModalFiles(proj) {
           ${canCover ? `<button class="btn btn-sm" type="button" data-f-act="cover" data-f-idx="${idx}">Capa</button>` : ""}
           ${canExtract ? `<button class="btn btn-amber btn-sm" type="button" data-f-act="extract" data-f-idx="${idx}">Extrair .zip</button>` : ""}
           <button class="btn btn-sm" type="button" data-f-act="copy" data-f-idx="${idx}">Copiar</button>
+          ${serverOnline ? `<button class="btn btn-danger btn-sm" type="button" data-f-act="delete" data-f-idx="${idx}">Excluir</button>` : ""}
         </div>
       </div>`;
   }).join("");
 }
+
+// Adicionar arquivos diretamente dentro do modal do modelo
+document.getElementById("modalAddFilesInput").addEventListener("change", async (e) => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = "";
+  if (!files.length || !editingProjectId) return;
+
+  const proj = projects.find((p) => p.id === editingProjectId);
+  if (!proj || !serverOnline || proj.missingOnDisk || proj.id === "__root__") {
+    return showToast("Não é possível adicionar arquivos diretamente neste item.");
+  }
+
+  const hasZip = files.some((f) => f.name.toLowerCase().endsWith(".zip"));
+  const extractZip = hasZip && confirm("Há arquivo(s) .zip selecionado(s). Deseja extrair automaticamente dentro da pasta?") ? "1" : "0";
+
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const pct = Math.round((i / files.length) * 85);
+      setGlobalLoader(`Adicionando arquivo ${i + 1} de ${files.length}: ${f.name}`, pct);
+
+      const url = `/api/upload?folder=${encodeURIComponent(proj.id)}&filename=${encodeURIComponent(f.name)}&extractZip=${extractZip}&removeZip=0`;
+      const res = await fetch(url, { method: "POST", body: f });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "Falha ao enviar arquivo");
+    }
+
+    await syncFromServer(false);
+    const refreshedProj = projects.find((p) => p.id === editingProjectId);
+    if (refreshedProj) {
+      renderModalFiles(refreshedProj);
+      if (refreshedProj.cover && !draftCoverUrl && !draftCoverBlob) {
+        draftCoverUrl = refreshedProj.cover;
+        renderModalCover(draftCoverUrl);
+      }
+    }
+    showToast(`${files.length} arquivo(s) adicionado(s) ao modelo!`);
+  } catch (err) {
+    hideGlobalLoader(false);
+    showToast("Erro ao adicionar arquivos: " + err.message);
+  }
+});
 
 document.getElementById("modalFileList").addEventListener("click", async (e) => {
   const btn = e.target.closest("button[data-f-act]");
@@ -1462,9 +1629,15 @@ document.getElementById("modalFileList").addEventListener("click", async (e) => 
     if (f.ext === "pdf") window.open(f.url, "_blank");
     else { document.getElementById("lightboxImg").src = f.url; document.getElementById("lightbox").classList.add("open"); }
   } else if (act === "cover") {
-    draftCoverDataUrl = await compressImageFromUrl(f.url, 440, 0.75);
-    renderModalCover(draftCoverDataUrl);
-    showToast("Capa selecionada! Clique em Salvar Alterações.");
+    const blob = await imageSourceToWebpBlob(f.url, 360, 0.75);
+    if (blob) {
+      revokeDraftPreview();
+      draftCoverBlob = blob;
+      draftCoverRemoved = false;
+      draftCoverUrl = URL.createObjectURL(blob);
+      renderModalCover(draftCoverUrl);
+      showToast("Capa selecionada! Clique em Salvar Alterações.");
+    }
   } else if (act === "extract") {
     const okExtract = confirm(`Extrair "${f.name}" nesta pasta?`);
     if (!okExtract) return;
@@ -1484,9 +1657,9 @@ document.getElementById("modalFileList").addEventListener("click", async (e) => 
       const refreshedProj = projects.find((p) => p.id === editingProjectId);
       if (refreshedProj) {
         renderModalFiles(refreshedProj);
-        if (refreshedProj.cover && !draftCoverDataUrl) {
-          draftCoverDataUrl = refreshedProj.cover;
-          renderModalCover(draftCoverDataUrl);
+        if (refreshedProj.cover && !draftCoverUrl && !draftCoverBlob) {
+          draftCoverUrl = refreshedProj.cover;
+          renderModalCover(draftCoverUrl);
         }
       }
       showToast("Arquivo .zip extraído com sucesso!");
@@ -1496,17 +1669,60 @@ document.getElementById("modalFileList").addEventListener("click", async (e) => 
       btn.disabled = false;
       btn.textContent = "Extrair .zip";
     }
+  } else if (act === "delete") {
+    if (!confirm(`Excluir permanentemente o arquivo "${f.name}" desta pasta?`)) return;
+    btn.disabled = true;
+    btn.textContent = "Excluindo...";
+    setGlobalLoader(`Excluindo "${f.name}"...`, 35, 85);
+    try {
+      const res = await fetch("/api/delete-files", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ relPaths: [f.relPath] })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "Erro ao excluir arquivo");
+
+      const currentEditingId = editingProjectId;
+      await syncFromServer(false);
+      const refreshedProj = projects.find((p) => p.id === currentEditingId);
+      if (refreshedProj && !refreshedProj.missingOnDisk) {
+        renderModalFiles(refreshedProj);
+        showToast(`Arquivo "${f.name}" excluído.`);
+      } else {
+        closeProjectModal();
+        showToast(`Arquivo "${f.name}" excluído (pasta ficou sem arquivos).`);
+      }
+    } catch (err) {
+      hideGlobalLoader(false);
+      showToast("Erro: " + err.message);
+      btn.disabled = false;
+      btn.textContent = "Excluir";
+    }
   }
 });
 
 document.getElementById("customCoverInput").addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
-  draftCoverDataUrl = await compressImageFromFile(file, 440, 0.75);
-  renderModalCover(draftCoverDataUrl);
+  const blob = await imageSourceToWebpBlob(file, 360, 0.75);
+  if (blob) {
+    revokeDraftPreview();
+    draftCoverBlob = blob;
+    draftCoverRemoved = false;
+    draftCoverUrl = URL.createObjectURL(blob);
+    renderModalCover(draftCoverUrl);
+  }
   e.target.value = "";
 });
-document.getElementById("removeCoverBtn").addEventListener("click", () => { draftCoverDataUrl = ""; renderModalCover(""); });
+
+document.getElementById("removeCoverBtn").addEventListener("click", () => {
+  revokeDraftPreview();
+  draftCoverBlob = null;
+  draftCoverRemoved = true;
+  draftCoverUrl = "";
+  renderModalCover("");
+});
 
 document.getElementById("saveProjectBtn").addEventListener("click", async () => {
   const idx = projects.findIndex((p) => p.id === editingProjectId);
@@ -1519,6 +1735,7 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
 
   let updatedId = proj.id;
   let updatedPath = proj.folderPath;
+  let finalCover = proj.cover || "";
 
   const saveBtn = document.getElementById("saveProjectBtn");
   saveBtn.disabled = true;
@@ -1530,7 +1747,7 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
       const targetId = `${catSeg}/${folderLeaf}`;
 
       if (targetId !== proj.id) {
-        setGlobalLoader("Movendo pasta na mídia...", 30, 70);
+        setGlobalLoader("Movendo pasta na mídia...", 30, 65);
         const moveRes = await fetch("/api/move-folder", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1544,10 +1761,26 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
         }
         updatedId = targetId;
         updatedPath = targetId;
+        if (finalCover.startsWith("/files/")) {
+          finalCover = `/files/${encodeRelPath(updatedId + "/_capa.webp")}?v=${Date.now()}`;
+        }
       }
     }
 
-    setGlobalLoader("Salvando catalogo.json...", 75, 95);
+    if (draftCoverBlob) {
+      setGlobalLoader("Salvando capa WebP...", 65);
+      if (updatedId === "__root__") {
+        finalCover = await blobToDataUrl(draftCoverBlob);
+      } else {
+        const savedUrl = await uploadCoverWebp(updatedId, draftCoverBlob);
+        if (savedUrl) finalCover = savedUrl;
+      }
+    } else if (draftCoverRemoved) {
+      await deleteCoverWebp(updatedId);
+      finalCover = "";
+    }
+
+    setGlobalLoader("Salvando catalogo.json...", 85, 95);
     projects[idx] = {
       ...proj,
       id: updatedId,
@@ -1563,7 +1796,7 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
       pages: document.getElementById("editPages").value.trim(),
       tags: document.getElementById("editTags").value.split(",").map((t) => t.trim()).filter(Boolean),
       notes: document.getElementById("editNotes").value.trim(),
-      cover: draftCoverDataUrl,
+      cover: finalCover,
       updatedAt: new Date().toISOString()
     };
 
@@ -1636,7 +1869,13 @@ document.getElementById("deleteDiskFolderBtn").addEventListener("click", async (
   }
 });
 
-function closeProjectModal() { projectModal.classList.remove("open"); editingProjectId = null; }
+function closeProjectModal() {
+  revokeDraftPreview();
+  draftCoverBlob = null;
+  draftCoverUrl = "";
+  projectModal.classList.remove("open");
+  editingProjectId = null;
+}
 document.getElementById("closeModalBtn").addEventListener("click", closeProjectModal);
 document.getElementById("cancelModalBtn").addEventListener("click", closeProjectModal);
 projectModal.addEventListener("click", (e) => { if (e.target === projectModal) closeProjectModal(); });
