@@ -329,7 +329,7 @@
           <div class="card-header">
             <div>
               <h3 class="card-title">1. Selecionar Arquivos ou Pasta</h3>
-              <p class="card-sub">Preserva subpastas internas ou separa em pastas individuais</p>
+              <p class="card-sub">Escolha como os arquivos ou subpastas serão organizados na categoria</p>
             </div>
           </div>
 
@@ -345,11 +345,15 @@
             <input type="file" id="impFolderInput" webkitdirectory directory multiple hidden />
           </div>
 
-          <div style="margin-top: 16px; display: flex; flex-direction: column; gap: 8px;">
-            <label class="checkbox-row">
-              <input type="checkbox" id="impIndividualMode" />
-              <span><strong>Modo em lote (1 modelo por arquivo):</strong> cria uma pasta separada para cada arquivo dentro da categoria</span>
-            </label>
+          <div style="margin-top: 16px; display: flex; flex-direction: column; gap: 10px;">
+            <div class="form-field">
+              <label class="form-label" for="impBatchMode">Modo de Importação</label>
+              <select class="select" id="impBatchMode">
+                <option value="single">Modelo Único (tudo na mesma pasta)</option>
+                <option value="fileBatch">Em Lote — 1 modelo por arquivo</option>
+                <option value="folderBatch">Em Lote — 1 modelo por subpasta</option>
+              </select>
+            </div>
             <label class="checkbox-row">
               <input type="checkbox" id="impExtractZip" checked />
               <span>Extrair arquivos <code>.zip</code> automaticamente na pasta criada</span>
@@ -375,7 +379,7 @@
           <div class="card-header">
             <div>
               <h3 class="card-title">2. Dados do Papercraft & Capa</h3>
-              <p class="card-sub">No modo em lote, essas opções são aplicadas em todos os modelos</p>
+              <p class="card-sub">Nos modos em lote, essas opções são aplicadas em todos os modelos</p>
             </div>
           </div>
 

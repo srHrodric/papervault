@@ -114,6 +114,18 @@ function switchView(viewName) {
 // =========================================================
 // HELPERS DE ESCALA, COLEÇÃO & TEXTO
 // =========================================================
+function normalizeModelName(str) {
+  return String(str ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\(\s*1\s*[-:]\s*[\d.,]+\s*\)/g, "")
+    .replace(/\(\s*\d+\s*\)\s*$/g, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function formatScaleValue(raw) {
   const clean = String(raw ?? "").trim().replace(/^1\s*:/i, "").trim();
   return clean ? `1:${clean}` : "";
@@ -1158,30 +1170,30 @@ document.getElementById("catalogGrid").addEventListener("click", (e) => {
 });
 
 // =========================================================
-// IMPORTER (ESCALA OBRIGATÓRIA + NA PASTA + MODO EM LOTE)
+// IMPORTER (ÚNICO, LOTE POR ARQUIVO E LOTE POR SUBPASTA)
 // =========================================================
 const impDropzone = document.getElementById("impDropzone");
 const impFilesInput = document.getElementById("impFilesInput");
 const impFolderInput = document.getElementById("impFolderInput");
-const impIndividualCheck = document.getElementById("impIndividualMode");
+const impBatchModeSelect = document.getElementById("impBatchMode");
 
 document.getElementById("impPickFilesBtn").addEventListener("click", () => { impFilesInput.value = ""; impFilesInput.click(); });
 document.getElementById("impPickFolderBtn").addEventListener("click", () => { impFolderInput.value = ""; impFolderInput.click(); });
 
 impFilesInput.addEventListener("change", (e) => {
-  const list = Array.from(e.target.files || []).map((file) => ({ file, subpath: "" }));
+  const list = Array.from(e.target.files || []).map((file) => ({ file, relParts: [] }));
   addItemsToImportQueue(list);
 });
 
 impFolderInput.addEventListener("change", (e) => {
   const files = Array.from(e.target.files || []);
-  if (files.length && files[0].webkitRelativePath && !impIndividualCheck.checked && !document.getElementById("impTitle").value.trim()) {
+  if (files.length && files[0].webkitRelativePath && impBatchModeSelect.value === "single" && !document.getElementById("impTitle").value.trim()) {
     document.getElementById("impTitle").value = cleanTitle(files[0].webkitRelativePath.split("/")[0]);
   }
   const list = files.map((file) => {
     const parts = (file.webkitRelativePath || "").split("/");
-    const subpath = parts.length > 2 ? parts.slice(1, -1).join("/") : "";
-    return { file, subpath };
+    const relParts = parts.length > 2 ? parts.slice(1, -1) : [];
+    return { file, relParts };
   });
   addItemsToImportQueue(list);
 });
@@ -1191,40 +1203,50 @@ impFolderInput.addEventListener("change", (e) => {
 impDropzone.addEventListener("drop", async (e) => {
   const items = e.dataTransfer?.items;
   if (!items) return;
-  const collected = [];
-  let rootFolderGuess = "";
+
+  const entries = [];
   for (const item of items) {
     const entry = item.webkitGetAsEntry?.();
-    if (entry) {
-      if (entry.isDirectory && !rootFolderGuess) rootFolderGuess = entry.name;
-      await collectDroppedEntries(entry, "", collected, entry.isDirectory);
-    }
+    if (entry) entries.push(entry);
   }
-  if (rootFolderGuess && !impIndividualCheck.checked && !document.getElementById("impTitle").value.trim()) {
-    document.getElementById("impTitle").value = cleanTitle(rootFolderGuess);
+  if (!entries.length) return;
+
+  const skipSingleRoot = (entries.length === 1 && entries[0].isDirectory);
+  const collected = [];
+  for (const entry of entries) {
+    await collectDroppedEntries(entry, [], collected, skipSingleRoot && entry.isDirectory);
+  }
+
+  if (skipSingleRoot && impBatchModeSelect.value === "single" && !document.getElementById("impTitle").value.trim()) {
+    document.getElementById("impTitle").value = cleanTitle(entries[0].name);
   }
   addItemsToImportQueue(collected);
 });
 
-async function collectDroppedEntries(entry, prefix, out, skipRootPrefix) {
+async function collectDroppedEntries(entry, prefixParts, out, skipThisRootDir) {
   if (entry.isFile) {
-    await new Promise((res) => entry.file((f) => { out.push({ file: f, subpath: prefix }); res(); }, () => res()));
+    await new Promise((res) => entry.file((f) => { out.push({ file: f, relParts: prefixParts }); res(); }, () => res()));
   } else if (entry.isDirectory) {
     const reader = entry.createReader();
-    const nextPrefix = skipRootPrefix ? "" : (prefix ? `${prefix}/${entry.name}` : entry.name);
+    const nextParts = skipThisRootDir ? [] : [...prefixParts, entry.name];
     let batch;
     do {
       batch = await new Promise((res) => reader.readEntries(res, () => res([])));
-      for (const ch of batch) await collectDroppedEntries(ch, nextPrefix, out, false);
+      for (const ch of batch) await collectDroppedEntries(ch, nextParts, out, false);
     } while (batch.length > 0);
   }
 }
 
 function addItemsToImportQueue(items) {
-  if (!items.length) return;
-  importQueue.push(...items);
-  if (!impIndividualCheck.checked && !document.getElementById("impTitle").value.trim()) {
-    document.getElementById("impTitle").value = cleanTitle(items[0].file.name.replace(/\.[^/.]+$/, ""));
+  const cleanItems = items.filter((it) => {
+    const ln = it.file.name.toLowerCase();
+    return ln !== "thumbs.db" && ln !== ".ds_store" && ln !== "desktop.ini";
+  });
+  if (!cleanItems.length) return;
+
+  importQueue.push(...cleanItems);
+  if (impBatchModeSelect.value === "single" && !document.getElementById("impTitle").value.trim()) {
+    document.getElementById("impTitle").value = cleanTitle(cleanItems[0].file.name.replace(/\.[^/.]+$/, ""));
   }
   renderImportQueue();
   updateImportPathPreview();
@@ -1233,9 +1255,12 @@ function addItemsToImportQueue(items) {
 function renderImportQueue() {
   document.getElementById("impFileCount").textContent = importQueue.length;
   const el = document.getElementById("impFileList");
+  const mode = impBatchModeSelect.value;
   if (!importQueue.length) { el.innerHTML = `<div style="color: var(--text-muted); font-size: 0.82rem;">Nenhum arquivo selecionado ainda.</div>`; return; }
+
   el.innerHTML = importQueue.map((item, idx) => {
-    const disp = (!impIndividualCheck.checked && item.subpath) ? `${item.subpath}/${item.file.name}` : item.file.name;
+    const showRel = (mode !== "fileBatch" && item.relParts.length > 0);
+    const disp = showRel ? `${item.relParts.join("/")}/${item.file.name}` : item.file.name;
     return `<div class="file-row"><div><div class="file-name">${escapeHtml(disp)}</div><div style="font-size: 0.72rem; color: var(--text-muted);">${formatBytes(item.file.size)}</div></div><button class="btn btn-sm" type="button" onclick="removeQueueFile(${idx})">Remover</button></div>`;
   }).join("");
 }
@@ -1262,7 +1287,7 @@ document.getElementById("impClearCoverBtn").addEventListener("click", () => {
   document.getElementById("impCoverBox").innerHTML = `<span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">Auto das imagens</span>`;
 });
 
-function buildIndividualGroups(queue, catSeg, scaleTag) {
+function buildFileBatchGroups(queue, catSeg, scaleTag) {
   const groups = new Map();
   const reserved = new Set();
   for (const item of queue) {
@@ -1273,7 +1298,26 @@ function buildIndividualGroups(queue, catSeg, scaleTag) {
       const targetFolder = resolveUniqueFolder(catSeg, folderName, reserved);
       groups.set(key, { targetFolder, title: cleanTitle(baseName) || folderName, items: [] });
     }
-    groups.get(key).items.push(item);
+    groups.get(key).items.push({ file: item.file, subpath: "" });
+  }
+  return Array.from(groups.values());
+}
+
+function buildFolderBatchGroups(queue, catSeg, scaleTag) {
+  const groups = new Map();
+  const reserved = new Set();
+  for (const item of queue) {
+    const hasSubfolder = item.relParts.length >= 1;
+    const rawModelName = hasSubfolder ? item.relParts[0] : item.file.name.replace(/\.[^/.]+$/, "");
+    const key = (hasSubfolder ? "dir:" : "file:") + (sanitizeFolderSeg(rawModelName) || "Modelo").toLowerCase();
+
+    if (!groups.has(key)) {
+      const folderName = appendScaleToFolderName(rawModelName, scaleTag);
+      const targetFolder = resolveUniqueFolder(catSeg, folderName, reserved);
+      groups.set(key, { targetFolder, title: cleanTitle(rawModelName) || folderName, items: [] });
+    }
+    const subpath = hasSubfolder ? item.relParts.slice(1).join("/") : "";
+    groups.get(key).items.push({ file: item.file, subpath });
   }
   return Array.from(groups.values());
 }
@@ -1288,19 +1332,27 @@ function getSingleTargetImportFolder(scaleTag) {
 function updateImportPathPreview() {
   const preview = document.getElementById("impDestPreview");
   const titleInput = document.getElementById("impTitle");
+  const mode = impBatchModeSelect.value;
   const cat = sanitizeFolderSeg(getSelectOrNewValue("impCategorySelect", "impNewCategory", "Geral")) || "Geral";
   const formattedScale = formatScaleValue(document.getElementById("impScale").value);
   const scaleTag = formatFolderScaleTag(formattedScale);
 
-  if (impIndividualCheck.checked) {
+  if (mode === "fileBatch" || mode === "folderBatch") {
     titleInput.disabled = true;
-    titleInput.placeholder = "Automático: nome de cada arquivo";
+    titleInput.placeholder = mode === "folderBatch"
+      ? "Automático: nome de cada subpasta"
+      : "Automático: nome de cada arquivo";
+
     if (importQueue.length > 0) {
-      const groups = buildIndividualGroups(importQueue, cat, scaleTag);
+      const groups = mode === "folderBatch"
+        ? buildFolderBatchGroups(importQueue, cat, scaleTag)
+        : buildFileBatchGroups(importQueue, cat, scaleTag);
       const examples = groups.slice(0, 2).map((g) => `${g.targetFolder}/`).join("  •  ");
-      preview.textContent = `${groups.length} pasta(s) em ${cat}/  →  ${examples}${groups.length > 2 ? " ..." : ""}`;
+      preview.textContent = `${groups.length} modelo(s) em ${cat}/  →  ${examples}${groups.length > 2 ? " ..." : ""}`;
     } else {
-      preview.textContent = `${cat}/<Nome de cada arquivo> (${scaleTag})/`;
+      preview.textContent = mode === "folderBatch"
+        ? `${cat}/<Nome de cada subpasta> (${scaleTag})/`
+        : `${cat}/<Nome de cada arquivo> (${scaleTag})/`;
     }
   } else {
     titleInput.disabled = false;
@@ -1309,7 +1361,7 @@ function updateImportPathPreview() {
   }
 }
 
-impIndividualCheck.addEventListener("change", () => {
+impBatchModeSelect.addEventListener("change", () => {
   renderImportQueue();
   updateImportPathPreview();
 });
@@ -1333,11 +1385,11 @@ document.getElementById("impCollectionSelect").addEventListener("change", () => 
 
 document.getElementById("impSubmitBtn").addEventListener("click", async () => {
   if (!serverOnline) return showToast("Abra pelo Abrir-PaperVault.bat para importar para a mídia.");
-  if (!importQueue.length) return showToast("Selecione pelo menos um arquivo.");
+  if (!importQueue.length) return showToast("Selecione pelo menos um arquivo ou pasta.");
 
-  const individualMode = impIndividualCheck.checked;
+  const mode = impBatchModeSelect.value;
   const singleTitle = document.getElementById("impTitle").value.trim();
-  if (!individualMode && !singleTitle) {
+  if (mode === "single" && !singleTitle) {
     document.getElementById("impTitle").focus();
     return showToast("Informe o título do modelo.");
   }
@@ -1370,9 +1422,52 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
     missingOnDisk: false
   };
 
-  const batches = individualMode
-    ? buildIndividualGroups(importQueue, catSeg, scaleTag)
-    : [{ targetFolder: getSingleTargetImportFolder(scaleTag), title: singleTitle, items: importQueue }];
+  let batches;
+  if (mode === "folderBatch") {
+    batches = buildFolderBatchGroups(importQueue, catSeg, scaleTag);
+  } else if (mode === "fileBatch") {
+    batches = buildFileBatchGroups(importQueue, catSeg, scaleTag);
+  } else {
+    batches = [{
+      targetFolder: getSingleTargetImportFolder(scaleTag),
+      title: singleTitle,
+      items: importQueue.map((it) => ({ file: it.file, subpath: it.relParts.join("/") }))
+    }];
+  }
+
+  // Verificação leve por nome apenas na memória (sem SHA / sem leitura do disco)
+  const existingByNorm = new Map();
+  for (const p of projects) {
+    const key = normalizeModelName(p.title);
+    if (!key) continue;
+    if (!existingByNorm.has(key)) existingByNorm.set(key, []);
+    existingByNorm.get(key).push(p);
+  }
+
+  const nameConflicts = [];
+  for (const batch of batches) {
+    const key = normalizeModelName(batch.title);
+    if (!key) continue;
+    const matches = existingByNorm.get(key);
+    if (matches && matches.length) {
+      nameConflicts.push({ importTitle: batch.title, matches });
+    }
+  }
+
+  if (nameConflicts.length > 0) {
+    const previewLines = nameConflicts.slice(0, 6).map((c) => {
+      const mInfo = c.matches.slice(0, 2).map((m) =>
+        `${m.category || "Geral"}${m.scale ? ` • ${m.scale}` : ""}`
+      ).join(", ");
+      const extra = c.matches.length > 2 ? ` (+${c.matches.length - 2})` : "";
+      return `• ${c.importTitle} (já existe em: ${mInfo}${extra})`;
+    });
+    if (nameConflicts.length > 6) {
+      previewLines.push(`... e mais ${nameConflicts.length - 6} modelo(s).`);
+    }
+    const confirmMsg = `Atenção: já existe(m) modelo(s) com o mesmo nome no catálogo:\n\n${previewLines.join("\n")}\n\nDeseja importar mesmo assim?`;
+    if (!confirm(confirmMsg)) return;
+  }
 
   const totalFiles = importQueue.length;
   let uploadedSoFar = 0;
@@ -1396,8 +1491,7 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
         progFill.style.width = `${pct}%`;
         setGlobalLoader(msg, pct);
 
-        const sub = individualMode ? "" : (item.subpath || "");
-        const url = `/api/upload?folder=${encodeURIComponent(batch.targetFolder)}&subpath=${encodeURIComponent(sub)}&filename=${encodeURIComponent(item.file.name)}&extractZip=${extractZip}&removeZip=${removeZip}`;
+        const url = `/api/upload?folder=${encodeURIComponent(batch.targetFolder)}&subpath=${encodeURIComponent(item.subpath || "")}&filename=${encodeURIComponent(item.file.name)}&extractZip=${extractZip}&removeZip=${removeZip}`;
         const res = await fetch(url, { method: "POST", body: item.file });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "Falha no envio");
@@ -1574,7 +1668,6 @@ function renderModalFiles(proj) {
   }).join("");
 }
 
-// Adicionar arquivos diretamente dentro do modal do modelo
 document.getElementById("modalAddFilesInput").addEventListener("change", async (e) => {
   const files = Array.from(e.target.files || []);
   e.target.value = "";
