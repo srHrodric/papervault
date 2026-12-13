@@ -104,11 +104,23 @@ function switchView(viewName) {
   document.querySelectorAll(".nav-item[data-view]").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === viewName));
   document.getElementById("viewDashboard").classList.toggle("active", viewName === "dashboard");
   document.getElementById("viewCatalog").classList.toggle("active", viewName === "catalog");
+  document.getElementById("viewCollections").classList.toggle("active", viewName === "collections");
   document.getElementById("viewImporter").classList.toggle("active", viewName === "importer");
 
-  const titles = { dashboard: "Dashboard da Coleção", catalog: "Catálogo de Papercrafts", importer: "Importador para o HD" };
+  const titles = {
+    dashboard: "Dashboard da Coleção",
+    catalog: "Catálogo de Papercrafts",
+    collections: "Gerenciar Coleções",
+    importer: "Importador para o HD"
+  };
   document.getElementById("pageTitle").textContent = titles[viewName] || "PaperVault";
-  if (viewName === "catalog") { catalogVisibleLimit = PAGE_SIZE; renderCatalog(); }
+
+  if (viewName === "catalog") {
+    catalogVisibleLimit = PAGE_SIZE;
+    renderCatalog();
+  } else if (viewName === "collections") {
+    renderCollectionsView();
+  }
 }
 
 // =========================================================
@@ -619,6 +631,9 @@ function refreshAllUI() {
   document.getElementById("catalogWorkspace").style.display = projects.length ? "block" : "none";
   document.getElementById("navCatalogCount").textContent = projects.length;
 
+  const uniqueColsCount = new Set(projects.map((p) => (p.collection || "").trim()).filter(Boolean)).size;
+  document.getElementById("navCollectionsCount").textContent = uniqueColsCount;
+
   const missingCount = projects.filter((p) => p.missingOnDisk).length;
   document.getElementById("dashClearMissingBtn").style.display = missingCount > 0 ? "inline-flex" : "none";
   document.getElementById("dashMissingCountSpan").textContent = missingCount;
@@ -642,6 +657,7 @@ function refreshAllUI() {
   if (hasData) renderDashboard();
   populateCatalogFilters();
   renderCatalog();
+  renderCollectionsView();
 }
 
 function renderDashboard() {
@@ -746,6 +762,131 @@ document.getElementById("folderSort").addEventListener("change", renderDashboard
 document.getElementById("foldersTableBody").addEventListener("click", (e) => {
   const tr = e.target.closest("tr[data-open-project]");
   if (tr) openProjectModal(tr.dataset.openProject);
+});
+
+// =========================================================
+// VIEW: COLEÇÕES (MENU LATERAL)
+// =========================================================
+function renderCollectionsView() {
+  const stats = new Map();
+  for (const p of projects) {
+    const col = (p.collection || "").trim();
+    if (!col) continue;
+    if (!stats.has(col)) stats.set(col, { total: 0, done: 0 });
+    const entry = stats.get(col);
+    entry.total += 1;
+    if (p.status === "Concluído") entry.done += 1;
+  }
+
+  const query = document.getElementById("colSearch").value.trim().toLowerCase();
+  const allCols = Array.from(stats.entries()).sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
+  const filteredCols = query ? allCols.filter(([name]) => name.toLowerCase().includes(query)) : allCols;
+
+  const container = document.getElementById("collectionsListContainer");
+  const summary = document.getElementById("collectionsSummaryText");
+
+  if (!allCols.length) {
+    summary.textContent = "Nenhuma coleção cadastrada no momento.";
+    container.innerHTML = `<div style="text-align: center; padding: 36px; color: var(--text-muted);">Nenhum modelo possui coleção definida ainda. Você pode criar coleções no Importador ou editando um modelo no Catálogo.</div>`;
+    return;
+  }
+
+  summary.textContent = `${allCols.length} coleção(ões) cadastrada(s) no catalogo.json`;
+
+  if (!filteredCols.length) {
+    container.innerHTML = `<div style="text-align: center; padding: 28px; color: var(--text-muted);">Nenhuma coleção encontrada para "${escapeHtml(query)}".</div>`;
+    return;
+  }
+
+  container.innerHTML = filteredCols.map(([colName, info], idx) => `
+    <div class="file-row" style="flex-wrap: wrap; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 10px; flex: 1; min-width: 240px;">
+        <input class="input" type="text" value="${escapeHtml(colName)}" data-col-input="${idx}" style="flex: 1; min-width: 150px;" />
+        <span class="nav-badge" style="white-space: nowrap;">${info.total} modelo(s)${info.done ? ` • ${info.done} concluído(s)` : ""}</span>
+      </div>
+      <div style="display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap;">
+        <button class="btn btn-sm" type="button" data-col-view="${escapeHtml(colName)}">Ver no Catálogo</button>
+        <button class="btn btn-primary btn-sm" type="button" data-col-save="${escapeHtml(colName)}" data-col-idx="${idx}">Renomear</button>
+        <button class="btn btn-danger btn-sm" type="button" data-col-remove="${escapeHtml(colName)}">Remover</button>
+      </div>
+    </div>`).join("");
+}
+
+document.getElementById("colSearch").addEventListener("input", renderCollectionsView);
+
+document.getElementById("collectionsListContainer").addEventListener("click", async (e) => {
+  const viewBtn = e.target.closest("button[data-col-view]");
+  if (viewBtn) {
+    const colName = viewBtn.dataset.colView;
+    document.getElementById("catFilterCollection").value = colName;
+    switchView("catalog");
+    return;
+  }
+
+  const saveBtn = e.target.closest("button[data-col-save]");
+  if (saveBtn) {
+    const oldName = saveBtn.dataset.colSave;
+    const idx = saveBtn.dataset.colIdx;
+    const inputEl = document.querySelector(`input[data-col-input="${idx}"]`);
+    const newName = inputEl ? inputEl.value.trim() : "";
+
+    if (!newName) return showToast("Digite um nome válido para a coleção.");
+    if (newName === oldName) return showToast("O nome da coleção não foi alterado.");
+
+    const existsTarget = projects.some((p) => (p.collection || "").trim() === newName);
+    if (existsTarget) {
+      if (!confirm(`A coleção "${newName}" já existe.\n\nDeseja unificar todos os modelos de "${oldName}" dentro de "${newName}"?`)) return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let changed = 0;
+    for (const p of projects) {
+      if ((p.collection || "").trim() === oldName) {
+        p.collection = newName;
+        p.updatedAt = nowIso;
+        changed++;
+      }
+    }
+
+    const filterSel = document.getElementById("catFilterCollection");
+    if (filterSel.value === oldName) filterSel.value = newName;
+
+    setGlobalLoader("Atualizando coleções no catalogo.json...", 55, 90);
+    await saveCatalogToDisk(false);
+    refreshAllUI();
+    if (filterSel.value !== "all" && filterSel.value !== "__none__") {
+      filterSel.value = newName;
+      renderCatalog();
+    }
+    hideGlobalLoader(true);
+    showToast(`Coleção "${oldName}" alterada para "${newName}" em ${changed} modelo(s)!`);
+    return;
+  }
+
+  const removeBtn = e.target.closest("button[data-col-remove]");
+  if (removeBtn) {
+    const colName = removeBtn.dataset.colRemove;
+    if (!confirm(`Desvincular a coleção "${colName}" de todos os modelos?\n\n(Nenhum modelo nem arquivo no HD será apagado — eles apenas ficarão sem coleção.)`)) return;
+
+    const nowIso = new Date().toISOString();
+    let cleared = 0;
+    for (const p of projects) {
+      if ((p.collection || "").trim() === colName) {
+        p.collection = "";
+        p.updatedAt = nowIso;
+        cleared++;
+      }
+    }
+
+    const filterSel = document.getElementById("catFilterCollection");
+    if (filterSel.value === colName) filterSel.value = "all";
+
+    setGlobalLoader("Removendo coleção no catalogo.json...", 55, 90);
+    await saveCatalogToDisk(false);
+    refreshAllUI();
+    hideGlobalLoader(true);
+    showToast(`Coleção "${colName}" removida de ${cleared} modelo(s).`);
+  }
 });
 
 // =========================================================
@@ -1435,7 +1576,6 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
     }];
   }
 
-  // Verificação leve por nome apenas na memória (sem SHA / sem leitura do disco)
   const existingByNorm = new Map();
   for (const p of projects) {
     const key = normalizeModelName(p.title);

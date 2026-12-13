@@ -44,6 +44,17 @@
         <span class="nav-badge" id="navCatalogCount">0</span>
       </button>
 
+      <button class="nav-item" type="button" data-view="collections">
+        <span class="nav-item-left">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
+            <line x1="7" y1="7" x2="7.01" y2="7"/>
+          </svg>
+          Coleções
+        </span>
+        <span class="nav-badge" id="navCollectionsCount">0</span>
+      </button>
+
       <button class="nav-item" type="button" data-view="importer">
         <span class="nav-item-left">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -322,7 +333,26 @@
       </div>
     </section>
 
-    <!-- VIEW 3: IMPORTADOR -->
+    <!-- VIEW 3: COLEÇÕES -->
+    <section class="view-section" id="viewCollections">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Coleções Cadastradas</h3>
+            <p class="card-sub" id="collectionsSummaryText">Renomeie, unifique ou remova coleções em todos os modelos de uma vez</p>
+          </div>
+          <input type="text" class="input" id="colSearch" placeholder="Filtrar coleção..." style="min-width: 220px;" />
+        </div>
+
+        <div id="collectionsListContainer" style="display: flex; flex-direction: column; gap: 10px;"></div>
+
+        <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 16px;">
+          Dica: se você renomear uma coleção para o mesmo nome de outra já existente, todos os modelos serão unificados nela automaticamente.
+        </p>
+      </div>
+    </section>
+
+    <!-- VIEW 4: IMPORTADOR -->
     <section class="view-section" id="viewImporter">
       <div class="import-layout">
         <div class="card">
