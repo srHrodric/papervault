@@ -1,17 +1,21 @@
 const THEME_KEY = "papervault_theme";
 const PAGE_SIZE = 48;
+
 const CATEGORY_RULES = {
-  pdo: { label: "Pepakura (.pdo)", color: "#a78bfa", exts: ["pdo"] },
-  pdf: { label: "Documentos (.pdf)", color: "#fb7185", exts: ["pdf"] },
-  img: { label: "Imagens / Texturas", color: "#34d399", exts: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg", "tga", "tif", "tiff"] },
-  zip: { label: "Compactados", color: "#fbbf24", exts: ["zip", "rar", "7z", "tar", "gz"] },
-  vec3d: { label: "3D / Vetores", color: "#38bdf8", exts: ["obj", "stl", "fbx", "dae", "blend", "dxf", "ai", "cdr", "eps", "studio3"] },
-  other: { label: "Outros", color: "#94a3b8", exts: [] }
+  pdo: { i18nKey: "catPdo", color: "#a78bfa", exts: ["pdo"] },
+  pdf: { i18nKey: "catPdf", color: "#fb7185", exts: ["pdf"] },
+  img: { i18nKey: "catImg", color: "#34d399", exts: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg", "tga", "tif", "tiff"] },
+  zip: { i18nKey: "catZip", color: "#fbbf24", exts: ["zip", "rar", "7z", "tar", "gz"] },
+  vec3d: { i18nKey: "catVec3d", color: "#38bdf8", exts: ["obj", "stl", "fbx", "dae", "blend", "dxf", "ai", "cdr", "eps", "studio3"] },
+  other: { i18nKey: "catOther", color: "#94a3b8", exts: [] }
 };
 const STATUS_ORDER = { "Novo": 0, "Montando": 1, "Imprimindo": 2, "Na fila": 3, "Concluído": 4, "Arquivado": 5 };
 
 let serverOnline = false;
+let fullScanDone = false;
 let currentRootName = "";
+let activeView = "dashboard";
+
 let projects = [];
 let ignoredIds = [];
 let ignoredDupHashes = [];
@@ -29,6 +33,174 @@ let importCustomCoverPreview = "";
 
 let catalogVisibleLimit = PAGE_SIZE;
 let duplicateGroups = [];
+
+const dirtyViews = { dashboard: false, catalog: false, collections: false, download: false };
+const coverMemCache = new Map();
+const coverPendingPromises = new Map();
+let coverDb = null;
+
+function isEn() { return currentLang === "en"; }
+
+// =========================================================
+// IDIOMA (PT / EN)
+// =========================================================
+function translateFixedSelects() {
+  ["catFilterStatus", "impStatus", "editStatus"].forEach((id) => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    Array.from(sel.options).forEach((opt) => {
+      if (["Novo", "Na fila", "Imprimindo", "Montando", "Concluído", "Arquivado"].includes(opt.value)) {
+        opt.textContent = trStatus(opt.value);
+      }
+    });
+  });
+
+  ["catFilterDifficulty", "impDifficulty", "editDifficulty"].forEach((id) => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    Array.from(sel.options).forEach((opt) => {
+      if (["Fácil", "Médio", "Difícil", "Expert"].includes(opt.value)) {
+        opt.textContent = trDiff(opt.value);
+      }
+    });
+  });
+}
+
+function updatePageTitleForView() {
+  const map = {
+    dashboard: "titleDashboard",
+    catalog: "titleCatalog",
+    collections: "titleCollections",
+    download: "titleDownload",
+    importer: "titleImporter"
+  };
+  document.getElementById("pageTitle").textContent = t(map[activeView] || "titleDashboard");
+}
+
+function applyLanguage(lang) {
+  currentLang = lang === "en" ? "en" : "pt";
+  localStorage.setItem(LANG_KEY, currentLang);
+  applyStaticI18n();
+  translateFixedSelects();
+  updatePageTitleForView();
+  updateImportPathPreview();
+
+  if (projects.length > 0 || dashboardSummary) {
+    refreshAllUI();
+  } else {
+    updateGlobalStatusOnly();
+  }
+
+  if (duplicatesModal.classList.contains("open") && duplicateGroups) {
+    renderDuplicatesList();
+  }
+  if (projectModal.classList.contains("open") && editingProjectId) {
+    const p = projects.find((x) => x.id === editingProjectId);
+    if (p) {
+      document.getElementById("modalPath").textContent = `${isEn() ? "Folder" : "Pasta"}: ${p.folderPath}`;
+      renderModalFiles(p);
+    }
+  }
+}
+
+document.getElementById("langToggle").addEventListener("click", () => {
+  applyLanguage(currentLang === "pt" ? "en" : "pt");
+});
+
+// =========================================================
+// INDEXEDDB COVER CACHE (PC LOCAL)
+// =========================================================
+function openCoverCacheDB() {
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(COVER_DB_NAME, COVER_DB_VER);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains("covers")) {
+          db.createObjectStore("covers", { keyPath: "url" });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function idbGetCover(url) {
+  if (!coverDb) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const tx = coverDb.transaction("covers", "readonly");
+      const req = tx.objectStore("covers").get(url);
+      req.onsuccess = () => resolve(req.result?.blob || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function idbPutCover(url, blob) {
+  if (!coverDb || !blob) return;
+  try {
+    const tx = coverDb.transaction("covers", "readwrite");
+    tx.objectStore("covers").put({ url, blob });
+  } catch {}
+}
+
+function cacheCoverBlobInMem(url, blob) {
+  if (!url || !blob) return "";
+  const objUrl = URL.createObjectURL(blob);
+  coverMemCache.set(url, objUrl);
+  idbPutCover(url, blob);
+  return objUrl;
+}
+
+async function resolveCachedCover(url) {
+  if (!url) return "";
+  if (url.startsWith("data:") || url.startsWith("blob:")) return url;
+  if (coverMemCache.has(url)) return coverMemCache.get(url);
+  if (coverPendingPromises.has(url)) return coverPendingPromises.get(url);
+
+  const p = (async () => {
+    try {
+      const cachedBlob = await idbGetCover(url);
+      if (cachedBlob) {
+        const objUrl = URL.createObjectURL(cachedBlob);
+        coverMemCache.set(url, objUrl);
+        return objUrl;
+      }
+      if (!serverOnline) return url;
+      const res = await fetch(url);
+      if (!res.ok) return "";
+      const blob = await res.blob();
+      return cacheCoverBlobInMem(url, blob);
+    } catch {
+      return url;
+    } finally {
+      coverPendingPromises.delete(url);
+    }
+  })();
+
+  coverPendingPromises.set(url, p);
+  return p;
+}
+
+function hydrateCardCovers() {
+  const imgs = document.querySelectorAll("#catalogGrid img[data-cover-url]");
+  imgs.forEach((img) => {
+    const url = img.getAttribute("data-cover-url");
+    if (!url) return;
+    resolveCachedCover(url).then((resolved) => {
+      if (resolved && img.isConnected) {
+        img.src = resolved;
+        img.removeAttribute("data-cover-url");
+      }
+    });
+  });
+}
 
 // =========================================================
 // GLOBAL LOADBAR
@@ -66,7 +238,7 @@ function setGlobalLoader(text, pct, autoNudgeMax = null) {
   }
 }
 
-function hideGlobalLoader(completeFirst = true, doneText = "Concluído!") {
+function hideGlobalLoader(completeFirst = true, doneText = null) {
   clearInterval(loaderNudgeTimer);
   clearTimeout(loaderHideTimer);
   const wrap = document.getElementById("globalLoader");
@@ -75,13 +247,13 @@ function hideGlobalLoader(completeFirst = true, doneText = "Concluído!") {
   const fillEl = document.getElementById("globalLoaderFill");
 
   if (completeFirst) {
-    textEl.textContent = doneText;
+    textEl.textContent = doneText || t("doneText");
     pctEl.textContent = "100%";
     fillEl.style.width = "100%";
     loaderHideTimer = setTimeout(() => {
       wrap.classList.remove("show");
       fillEl.style.width = "0%";
-    }, 350);
+    }, 320);
   } else {
     wrap.classList.remove("show");
     fillEl.style.width = "0%";
@@ -101,31 +273,54 @@ document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
 });
 
 function switchView(viewName) {
+  activeView = viewName;
   document.querySelectorAll(".nav-item[data-view]").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === viewName));
   document.getElementById("viewDashboard").classList.toggle("active", viewName === "dashboard");
   document.getElementById("viewCatalog").classList.toggle("active", viewName === "catalog");
   document.getElementById("viewCollections").classList.toggle("active", viewName === "collections");
+  document.getElementById("viewDownload").classList.toggle("active", viewName === "download");
   document.getElementById("viewImporter").classList.toggle("active", viewName === "importer");
 
-  const titles = {
-    dashboard: "Dashboard da Coleção",
-    catalog: "Catálogo de Papercrafts",
-    collections: "Gerenciar Coleções",
-    importer: "Importador para o HD"
-  };
-  document.getElementById("pageTitle").textContent = titles[viewName] || "PaperVault";
+  updatePageTitleForView();
 
-  if (viewName === "catalog") {
+  if (viewName === "dashboard" && dirtyViews.dashboard) {
+    renderDashboard();
+    dirtyViews.dashboard = false;
+  } else if (viewName === "catalog") {
     catalogVisibleLimit = PAGE_SIZE;
     renderCatalog();
+    dirtyViews.catalog = false;
   } else if (viewName === "collections") {
     renderCollectionsView();
+    dirtyViews.collections = false;
+  } else if (viewName === "download") {
+    renderDownloadView();
+    dirtyViews.download = false;
   }
 }
 
 // =========================================================
-// HELPERS DE ESCALA, COLEÇÃO & TEXTO
+// HELPERS
 // =========================================================
+function debounce(fn, delay = 150) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), delay);
+  };
+}
+
+function buildSearchText(p) {
+  return [p.title, p.folderPath, p.category, p.collection, p.scale, p.paperType, p.notes, ...(p.tags || [])]
+    .join(" ")
+    .toLowerCase();
+}
+
+function withSearchIndex(p) {
+  p._searchText = buildSearchText(p);
+  return p;
+}
+
 function normalizeModelName(str) {
   return String(str ?? "")
     .normalize("NFD")
@@ -168,9 +363,7 @@ function resolveUniqueFolder(catSeg, desiredName, extraReserved = new Set()) {
   }
 
   let n = 2;
-  while (existingLower.has(`${catSeg}/${desiredName} (${n})`.toLowerCase())) {
-    n++;
-  }
+  while (existingLower.has(`${catSeg}/${desiredName} (${n})`.toLowerCase())) n++;
   candidate = `${catSeg}/${desiredName} (${n})`;
   extraReserved.add(candidate);
   return candidate;
@@ -178,9 +371,7 @@ function resolveUniqueFolder(catSeg, desiredName, extraReserved = new Set()) {
 
 function getSelectOrNewValue(selId, inputId, fallback = "") {
   const sel = document.getElementById(selId);
-  if (sel.value === "__new__") {
-    return document.getElementById(inputId).value.trim() || fallback;
-  }
+  if (sel.value === "__new__") return document.getElementById(inputId).value.trim() || fallback;
   return sel.value.trim() || fallback;
 }
 
@@ -243,13 +434,12 @@ function blobToDataUrl(blob) {
 
 async function uploadCoverWebp(folderId, blob) {
   if (!blob || !folderId || folderId === "__root__") return "";
-  const res = await fetch(`/api/save-cover?folder=${encodeURIComponent(folderId)}`, {
-    method: "POST",
-    body: blob
-  });
+  const res = await fetch(`/api/save-cover?folder=${encodeURIComponent(folderId)}`, { method: "POST", body: blob });
   const data = await res.json();
   if (!res.ok || !data.ok) return "";
-  return `/files/${encodeRelPath(data.relPath)}?v=${Date.now()}`;
+  const versionedUrl = `/files/${encodeRelPath(data.relPath)}?v=${data.lastModified || Date.now()}`;
+  cacheCoverBlobInMem(versionedUrl, blob);
+  return versionedUrl;
 }
 
 async function deleteCoverWebp(folderId) {
@@ -264,49 +454,185 @@ async function deleteCoverWebp(folderId) {
 }
 
 // =========================================================
-// SERVER SYNC & ACTIONS
+// TWO-STAGE INSTANT BOOT + FULL & SURGICAL SCANS
 // =========================================================
-async function syncFromServer(showNotify = false) {
-  const rescanBtn = document.getElementById("rescanBtn");
-  rescanBtn.disabled = true;
-  setGlobalLoader("Conectando ao servidor local...", 10, 22);
+async function bootFast() {
+  applyStaticI18n();
+  translateFixedSelects();
+  updatePageTitleForView();
+  coverDb = await openCoverCacheDB();
 
   try {
-    const pingRes = await fetch("/api/ping", { cache: "no-store" });
-    if (!pingRes.ok) throw new Error("Servidor offline");
+    const [pingRes, catRes] = await Promise.all([
+      fetch("/api/ping", { cache: "no-store" }),
+      fetch("/api/catalog", { cache: "no-store" })
+    ]);
+    if (!pingRes.ok) throw new Error("offline");
+
     const pingData = await pingRes.json();
+    const catJson = await catRes.json();
 
     serverOnline = true;
     currentRootName = pingData.rootName || "HD Local";
     document.getElementById("offlineBanner").classList.remove("show");
 
-    setGlobalLoader(`Lendo arquivos e catalogo.json de "${currentRootName}"...`, 25, 62);
-
-    const [catRes, scanRes] = await Promise.all([
-      fetch("/api/catalog", { cache: "no-store" }),
-      fetch("/api/scan", { cache: "no-store" })
-    ]);
-    const catJson = await catRes.json();
-    const scanJson = await scanRes.json();
-
-    const rawFiles = Array.isArray(scanJson.files) ? scanJson.files : (scanJson.files ? [scanJson.files] : []);
     const diskProjects = Array.isArray(catJson.projects) ? catJson.projects : [];
     ignoredIds = Array.isArray(catJson.ignoredIds) ? catJson.ignoredIds : [];
     ignoredDupHashes = Array.isArray(catJson.ignoredDupHashes) ? catJson.ignoredDupHashes : [];
 
-    setGlobalLoader(`Organizando ${rawFiles.length} arquivo(s)...`, 66);
-    await reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify);
+    if (diskProjects.length > 0) {
+      projects = diskProjects.map((p) => withSearchIndex({ ...p, collection: p.collection || "" }));
+      dashboardSummary = buildQuickSummaryFromProjects(currentRootName, projects, catJson.updatedAt || new Date().toISOString());
+      refreshAllUI();
+      setGlobalLoader(isEn() ? `Checking updates in "${currentRootName}"...` : `Verificando novidades em "${currentRootName}"...`, 30, 70);
+    } else {
+      setGlobalLoader(isEn() ? `Reading files from "${currentRootName}"...` : `Lendo arquivos de "${currentRootName}"...`, 25, 65);
+    }
+
+    const scanRes = await fetch("/api/scan", { cache: "no-store" });
+    const scanJson = await scanRes.json();
+    const rawFiles = Array.isArray(scanJson.files) ? scanJson.files : (scanJson.files ? [scanJson.files] : []);
+
+    await reconcileCatalogWithDisk(rawFiles, diskProjects, false);
+    fullScanDone = true;
     hideGlobalLoader(true);
   } catch {
     serverOnline = false;
     hideGlobalLoader(false);
     document.getElementById("offlineBanner").classList.add("show");
     document.getElementById("statusDot").className = "dot offline";
-    document.getElementById("statusText").textContent = "Servidor desligado";
-    document.getElementById("statusFolder").textContent = "Inicie pelo Abrir-PaperVault.bat";
+    document.getElementById("statusText").textContent = t("statusOffline");
+    document.getElementById("statusFolder").textContent = t("statusOfflineHint");
+    refreshAllUI();
+  }
+}
+
+async function syncFromServer(showNotify = false) {
+  const rescanBtn = document.getElementById("rescanBtn");
+  rescanBtn.disabled = true;
+  setGlobalLoader(isEn() ? `Rescanning "${currentRootName || "drive"}"...` : `Reescaneando "${currentRootName || "mídia"}"...`, 15, 65);
+
+  try {
+    const [pingRes, catRes, scanRes] = await Promise.all([
+      fetch("/api/ping", { cache: "no-store" }),
+      fetch("/api/catalog", { cache: "no-store" }),
+      fetch("/api/scan", { cache: "no-store" })
+    ]);
+    if (!pingRes.ok) throw new Error("offline");
+
+    const pingData = await pingRes.json();
+    const catJson = await catRes.json();
+    const scanJson = await scanRes.json();
+
+    serverOnline = true;
+    currentRootName = pingData.rootName || "HD Local";
+    document.getElementById("offlineBanner").classList.remove("show");
+
+    const rawFiles = Array.isArray(scanJson.files) ? scanJson.files : (scanJson.files ? [scanJson.files] : []);
+    const diskProjects = Array.isArray(catJson.projects) ? catJson.projects : [];
+    ignoredIds = Array.isArray(catJson.ignoredIds) ? catJson.ignoredIds : [];
+    ignoredDupHashes = Array.isArray(catJson.ignoredDupHashes) ? catJson.ignoredDupHashes : [];
+
+    setGlobalLoader(isEn() ? `Organizing ${rawFiles.length} file(s)...` : `Organizando ${rawFiles.length} arquivo(s)...`, 68);
+    await reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify);
+    fullScanDone = true;
+    hideGlobalLoader(true);
+  } catch {
+    serverOnline = false;
+    hideGlobalLoader(false);
+    document.getElementById("offlineBanner").classList.add("show");
+    document.getElementById("statusDot").className = "dot offline";
+    document.getElementById("statusText").textContent = t("statusOffline");
+    document.getElementById("statusFolder").textContent = t("statusOfflineHint");
     refreshAllUI();
   } finally {
     rescanBtn.disabled = false;
+  }
+}
+
+async function syncSpecificFolders(folderIds) {
+  if (!serverOnline || !folderIds.length) return;
+  let updatedAny = false;
+
+  for (const folderId of folderIds) {
+    if (!folderId || folderId === "__root__") continue;
+
+    const scanRes = await fetch(`/api/scan?folder=${encodeURIComponent(folderId)}`, { cache: "no-store" });
+    const scanJson = await scanRes.json();
+    const rawFiles = Array.isArray(scanJson.files) ? scanJson.files : (scanJson.files ? [scanJson.files] : []);
+
+    let coverMeta = null;
+    const pFiles = [];
+
+    for (const f of rawFiles) {
+      const parts = f.relPath.split("/").filter(Boolean);
+      const dirPath = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
+      const lower = f.name.toLowerCase();
+
+      if (lower === "_capa.webp" && dirPath === folderId) {
+        coverMeta = { relPath: f.relPath, lastModified: Number(f.lastModified) || 0 };
+        continue;
+      }
+
+      const ext = lower.includes(".") ? lower.split(".").pop() : "sem_ext";
+      pFiles.push({
+        name: f.name, relPath: f.relPath, dirPath,
+        size: Number(f.size) || 0, lastModified: Number(f.lastModified) || 0,
+        ext, cat: getCategoryType(ext), url: "/files/" + encodeRelPath(f.relPath)
+      });
+    }
+
+    const idx = projects.findIndex((p) => p.id === folderId);
+    if (pFiles.length === 0) {
+      projectFilesMap.delete(folderId);
+      if (idx !== -1) {
+        projects[idx].missingOnDisk = true;
+        projects[idx].stats = { files: 0, size: 0, pdo: 0, pdf: 0, img: 0, zip: 0, other: 0 };
+        withSearchIndex(projects[idx]);
+        updatedAny = true;
+      }
+      continue;
+    }
+
+    projectFilesMap.set(folderId, pFiles);
+    let size = 0, pdo = 0, pdf = 0, img = 0, zip = 0, other = 0;
+    for (const f of pFiles) {
+      size += f.size;
+      if (f.cat === "pdo") pdo++;
+      else if (f.cat === "pdf") pdf++;
+      else if (f.cat === "img") img++;
+      else if (f.cat === "zip") zip++;
+      else other++;
+    }
+
+    if (idx !== -1) {
+      const p = projects[idx];
+      p.missingOnDisk = false;
+      p.stats = { files: pFiles.length, size, pdo, pdf, img, zip, other };
+
+      if (coverMeta) {
+        p.cover = `/files/${encodeRelPath(coverMeta.relPath)}?v=${coverMeta.lastModified}`;
+      } else if (!p.cover) {
+        const bestImg = pickBestCoverImage(pFiles);
+        if (bestImg) {
+          const blob = await imageSourceToWebpBlob(bestImg.url, 360, 0.72);
+          if (blob) {
+            const savedUrl = await uploadCoverWebp(folderId, blob);
+            if (savedUrl) p.cover = savedUrl;
+          }
+        }
+      }
+      withSearchIndex(p);
+      updatedAny = true;
+    }
+  }
+
+  if (updatedAny) {
+    dashboardSummary = fullScanDone
+      ? buildSummaryFromFileMap(currentRootName, new Date().toISOString())
+      : buildQuickSummaryFromProjects(currentRootName, projects, new Date().toISOString());
+    await saveCatalogToDisk(false);
+    refreshAllUI();
   }
 }
 
@@ -320,7 +646,7 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
     const lower = f.name.toLowerCase();
 
     if (lower === "_capa.webp" && dirPath) {
-      coverFilesByDir.set(dirPath, f.relPath);
+      coverFilesByDir.set(dirPath, { relPath: f.relPath, lastModified: Number(f.lastModified) || 0 });
       continue;
     }
 
@@ -340,9 +666,7 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
 
     if (f.dirPath) {
       const segs = f.dirPath.split("/");
-      for (let i = 1; i <= segs.length; i++) {
-        ancestorDirsWithFiles.add(segs.slice(0, i).join("/"));
-      }
+      for (let i = 1; i <= segs.length; i++) ancestorDirsWithFiles.add(segs.slice(0, i).join("/"));
     }
   }
 
@@ -367,11 +691,8 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
 
   for (const existingId of Array.from(diskMap.keys()).sort((a, b) => a.split("/").length - b.split("/").length)) {
     if (existingId === "__root__" || ignoredSet.has(existingId)) continue;
-    if (ancestorDirsWithFiles.has(existingId) && !hasAncestor(existingId, projectDirs)) {
-      projectDirs.add(existingId);
-    }
+    if (ancestorDirsWithFiles.has(existingId) && !hasAncestor(existingId, projectDirs)) projectDirs.add(existingId);
   }
-
   for (const dir of allDirs) {
     if (!hasAncestor(dir, projectDirs) && filesByDir.get(dir).some((f) => CORE_CATS.has(f.cat))) projectDirs.add(dir);
   }
@@ -402,7 +723,7 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
   const nowIso = new Date().toISOString();
   const finalProjects = [];
   const seen = new Set();
-  let newCount = 0, missingCount = 0;
+  let newCount = 0, missingCount = 0, statsChanged = false;
 
   for (const [id, pFiles] of grouped.entries()) {
     if (ignoredSet.has(id)) continue;
@@ -421,26 +742,34 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
 
     const existing = diskMap.get(id);
     const parts = id.split("/");
-    const defTitle = id === "__root__" ? "Arquivos Soltos na Raiz" : cleanTitle(parts[parts.length - 1]);
+    const defTitle = id === "__root__" ? (isEn() ? "Root Loose Files" : "Arquivos Soltos na Raiz") : cleanTitle(parts[parts.length - 1]);
     const defCat = id !== "__root__" && parts.length >= 2 ? cleanTitle(parts[0]) : "Geral";
+    const coverInfo = coverFilesByDir.get(id);
 
     if (existing) {
       let coverVal = existing.cover || "";
-      if (!coverVal && coverFilesByDir.has(id)) {
-        coverVal = "/files/" + encodeRelPath(coverFilesByDir.get(id));
+      if (coverInfo) {
+        const expectedUrl = `/files/${encodeRelPath(coverInfo.relPath)}?v=${coverInfo.lastModified}`;
+        if (!coverVal || (!coverVal.startsWith("data:") && coverVal !== expectedUrl)) {
+          coverVal = expectedUrl;
+          statsChanged = true;
+        }
       }
-      finalProjects.push({
+      const oldS = existing.stats || {};
+      if (oldS.files !== pFiles.length || oldS.size !== size || existing.missingOnDisk) statsChanged = true;
+
+      finalProjects.push(withSearchIndex({
         ...existing,
         cover: coverVal,
         collection: existing.collection || "",
         folderPath: id === "__root__" ? "(Raiz)" : id,
         missingOnDisk: false,
         stats: { files: pFiles.length, size, pdo, pdf, img, zip, other }
-      });
+      }));
     } else {
       newCount++;
-      const diskCover = coverFilesByDir.has(id) ? ("/files/" + encodeRelPath(coverFilesByDir.get(id))) : "";
-      finalProjects.push({
+      const diskCover = coverInfo ? `/files/${encodeRelPath(coverInfo.relPath)}?v=${coverInfo.lastModified}` : "";
+      finalProjects.push(withSearchIndex({
         id, title: defTitle,
         folderPath: id === "__root__" ? "(Raiz)" : id,
         category: defCat, collection: "", status: "Novo", difficulty: "", scale: "",
@@ -448,14 +777,14 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
         tags: [], notes: "", cover: diskCover, missingOnDisk: false,
         stats: { files: pFiles.length, size, pdo, pdf, img, zip, other },
         createdAt: nowIso, updatedAt: nowIso
-      });
+      }));
     }
   }
 
   for (const [id, oldProj] of diskMap.entries()) {
     if (!seen.has(id) && !ignoredSet.has(id)) {
-      missingCount++;
-      finalProjects.push({ ...oldProj, collection: oldProj.collection || "", missingOnDisk: true });
+      if (!oldProj.missingOnDisk) missingCount++;
+      finalProjects.push(withSearchIndex({ ...oldProj, collection: oldProj.collection || "", missingOnDisk: true }));
     }
   }
 
@@ -470,12 +799,11 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
   for (let i = 0; i < toMigrateOrGen.length; i++) {
     const p = toMigrateOrGen[i];
     const pct = 68 + Math.round(((i + 1) / toMigrateOrGen.length) * 24);
-    setGlobalLoader(`Otimizando capas WebP (${i + 1}/${toMigrateOrGen.length}): ${p.title}`, pct);
+    setGlobalLoader(isEn() ? `Optimizing WebP covers (${i + 1}/${toMigrateOrGen.length}): ${p.title}` : `Otimizando capas WebP (${i + 1}/${toMigrateOrGen.length}): ${p.title}`, pct);
 
     let src = "";
-    if (p.cover && p.cover.startsWith("data:image/")) {
-      src = p.cover;
-    } else {
+    if (p.cover && p.cover.startsWith("data:image/")) src = p.cover;
+    else {
       const bestImg = pickBestCoverImage(projectFilesMap.get(p.id) || []);
       if (bestImg) src = bestImg.url;
     }
@@ -484,27 +812,33 @@ async function reconcileCatalogWithDisk(rawFiles, diskProjects, showNotify) {
     const blob = await imageSourceToWebpBlob(src, 360, 0.72);
     if (blob) {
       const savedUrl = await uploadCoverWebp(p.id, blob);
-      if (savedUrl) {
-        p.cover = savedUrl;
-        coversUpdated = true;
-      }
+      if (savedUrl) { p.cover = savedUrl; coversUpdated = true; }
     }
   }
 
+  const needsInitialUi = projects.length === 0;
   projects = finalProjects;
   dashboardSummary = buildDashboardSummary(currentRootName, validFiles, nowIso);
 
   if (newCount > 0 || missingCount > 0 || coversUpdated || diskProjects.length === 0) {
-    setGlobalLoader("Salvando catalogo.json...", 95);
+    setGlobalLoader(isEn() ? "Saving catalogo.json..." : "Salvando catalogo.json...", 95);
     await saveCatalogToDisk(false);
   }
 
-  refreshAllUI();
-  if (showNotify) showToast(`Sincronizado! ${newCount} novo(s), ${projects.length} no catálogo.`);
+  if (needsInitialUi || newCount > 0 || missingCount > 0 || coversUpdated || statsChanged || showNotify) {
+    refreshAllUI();
+  } else {
+    updateGlobalStatusOnly();
+  }
+
+  if (showNotify) {
+    showToast(isEn() ? `Synced! ${newCount} new, ${projects.length} in catalog.` : `Sincronizado! ${newCount} novo(s), ${projects.length} no catálogo.`);
+  }
 }
 
 async function saveCatalogToDisk(notify = true) {
-  if (!serverOnline) { showToast("Servidor local offline."); return false; }
+  if (!serverOnline) { showToast(isEn() ? "Local server offline." : "Servidor local offline."); return false; }
+  const cleanProjects = projects.map(({ _searchText, ...rest }) => rest);
   const payload = {
     version: 1,
     app: "PaperVault",
@@ -512,34 +846,42 @@ async function saveCatalogToDisk(notify = true) {
     updatedAt: new Date().toISOString(),
     ignoredIds,
     ignoredDupHashes,
-    projects
+    projects: cleanProjects
   };
   const res = await fetch("/api/catalog", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
   });
-  if (!res.ok) throw new Error("Erro ao gravar catalogo.json");
-  if (notify) showToast("Salvo no catalogo.json!");
+  if (!res.ok) throw new Error(isEn() ? "Error writing catalogo.json" : "Erro ao gravar catalogo.json");
+  if (notify) showToast(isEn() ? "Saved to catalogo.json!" : "Salvo no catalogo.json!");
   return true;
 }
 
+let explorerLock = false;
 async function openFolderInExplorer(folderRel) {
-  if (!serverOnline) return showToast("Disponível apenas com o servidor local.");
+  if (!serverOnline) return showToast(isEn() ? "Available only with local server." : "Disponível apenas com o servidor local.");
+  if (explorerLock) return;
+  explorerLock = true;
+  setTimeout(() => { explorerLock = false; }, 800);
+  showToast(isEn() ? "Opening folder in Windows Explorer..." : "Abrindo pasta no Windows Explorer...");
+
   const res = await fetch("/api/open-folder", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ folder: folderRel })
   });
-  if (!res.ok) showToast("Não foi possível abrir a pasta no Explorer.");
+  if (!res.ok) showToast(isEn() ? "Could not open folder in Explorer." : "Não foi possível abrir a pasta no Explorer.");
 }
 
 async function clearAllMissingProjects() {
   const missingList = projects.filter((p) => p.missingOnDisk);
   if (!missingList.length) return;
-  if (!confirm(`Excluir todos os ${missingList.length} modelo(s) ausente(s) do catálogo?\n\n(Isso limpa apenas os registros do catalogo.json que não existem mais na mídia.)`)) {
-    return;
-  }
-  setGlobalLoader("Atualizando catalogo.json...", 55, 90);
+  const msg = isEn()
+    ? `Delete all ${missingList.length} missing model(s) from catalog?\n\n(This only cleans records from catalogo.json that no longer exist on disk.)`
+    : `Excluir todos os ${missingList.length} modelo(s) ausente(s) do catálogo?\n\n(Isso limpa apenas os registros do catalogo.json que não existem mais na mídia.)`;
+  if (!confirm(msg)) return;
+
+  setGlobalLoader(isEn() ? "Updating catalogo.json..." : "Atualizando catalogo.json...", 55, 90);
   try {
     projects = projects.filter((p) => !p.missingOnDisk);
     if (document.getElementById("catFilterStatus").value === "__missing__") {
@@ -548,16 +890,15 @@ async function clearAllMissingProjects() {
     await saveCatalogToDisk(false);
     refreshAllUI();
     hideGlobalLoader(true);
-    showToast(`${missingList.length} item(ns) ausente(s) excluído(s) do catálogo!`);
+    showToast(isEn() ? `${missingList.length} missing item(s) removed from catalog!` : `${missingList.length} item(ns) ausente(s) excluído(s) do catálogo!`);
   } catch (err) {
     hideGlobalLoader(false);
-    showToast("Erro: " + err.message);
+    showToast((isEn() ? "Error: " : "Erro: ") + err.message);
   }
 }
 
 document.getElementById("dashClearMissingBtn").addEventListener("click", clearAllMissingProjects);
 document.getElementById("catClearMissingBtn").addEventListener("click", clearAllMissingProjects);
-
 document.getElementById("rescanBtn").addEventListener("click", () => syncFromServer(true));
 document.getElementById("openRootExplorerBtn").addEventListener("click", () => openFolderInExplorer(""));
 
@@ -565,21 +906,19 @@ document.getElementById("shutdownBtn").addEventListener("click", async () => {
   if (!serverOnline) return;
   const shutBtn = document.getElementById("shutdownBtn");
   shutBtn.disabled = true;
-  shutBtn.textContent = "Fazendo backup...";
-  setGlobalLoader("Fazendo backup do catalogo.json e encerrando servidor, aguarde...", 45, 92);
+  shutBtn.textContent = t("btnShuttingDown");
+  setGlobalLoader(isEn() ? "Backing up catalogo.json and stopping server, please wait..." : "Fazendo backup do catalogo.json e encerrando servidor, aguarde...", 45, 92);
 
-  try {
-    await fetch("/api/shutdown", { method: "POST" });
-  } catch {}
+  try { await fetch("/api/shutdown", { method: "POST" }); } catch {}
 
   serverOnline = false;
-  hideGlobalLoader(true, "Backup salvo e servidor encerrado!");
+  hideGlobalLoader(true, isEn() ? "Backup saved and server stopped!" : "Backup salvo e servidor encerrado!");
   document.getElementById("statusDot").className = "dot offline";
-  document.getElementById("statusText").textContent = "Servidor encerrado";
-  document.getElementById("statusFolder").textContent = "Backup salvo. Pode fechar esta aba.";
+  document.getElementById("statusText").textContent = t("statusClosedText");
+  document.getElementById("statusFolder").textContent = t("statusClosedHint");
   document.getElementById("offlineBanner").classList.add("show");
-  shutBtn.textContent = "Servidor Encerrado";
-  showToast("Backup salvo em catalogo.backup.json e servidor desligado!");
+  shutBtn.textContent = t("btnShutdownDone");
+  showToast(isEn() ? "Backup saved to catalogo.backup.json and server stopped!" : "Backup salvo em catalogo.backup.json e servidor desligado!");
 });
 
 document.getElementById("restoreIgnoredBtn").addEventListener("click", async () => {
@@ -605,6 +944,32 @@ function pickBestCoverImage(files) {
   return imgs[0];
 }
 
+function buildQuickSummaryFromProjects(rootName, projList, scannedAt) {
+  const categories = {};
+  for (const k of Object.keys(CATEGORY_RULES)) categories[k] = { count: 0, size: 0 };
+  let totalFiles = 0, totalSize = 0, activeFolders = 0;
+
+  for (const p of projList) {
+    if (p.missingOnDisk) continue;
+    activeFolders++;
+    const s = p.stats || {};
+    totalFiles += s.files || 0;
+    totalSize += s.size || 0;
+    categories.pdo.count += s.pdo || 0;
+    categories.pdf.count += s.pdf || 0;
+    categories.img.count += s.img || 0;
+    categories.zip.count += s.zip || 0;
+    categories.other.count += s.other || 0;
+  }
+  return { rootName, scannedAt, totalFiles, totalSize, totalFolders: activeFolders, categories, topExtensions: [] };
+}
+
+function buildSummaryFromFileMap(rootName, scannedAt) {
+  const allValid = [];
+  for (const files of projectFilesMap.values()) for (const f of files) allValid.push(f);
+  return buildDashboardSummary(rootName, allValid, scannedAt);
+}
+
 function buildDashboardSummary(rootName, validFiles, scannedAt) {
   const categories = {};
   for (const k of Object.keys(CATEGORY_RULES)) categories[k] = { count: 0, size: 0 };
@@ -623,6 +988,22 @@ function buildDashboardSummary(rootName, validFiles, scannedAt) {
 // =========================================================
 // RENDERING
 // =========================================================
+function updateGlobalStatusOnly() {
+  if (serverOnline) {
+    document.getElementById("statusDot").className = "dot online";
+    document.getElementById("statusText").textContent = t("statusConnected");
+    document.getElementById("statusFolder").textContent = `${currentRootName} (Multi-Thread + Cache)`;
+  }
+  if (dashboardSummary?.scannedAt) {
+    const dt = new Date(dashboardSummary.scannedAt);
+    const locale = isEn() ? "en-US" : "pt-BR";
+    document.getElementById("scanTimestamp").textContent = t("scanUpdatedAt", {
+      root: currentRootName,
+      time: dt.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    });
+  }
+}
+
 function refreshAllUI() {
   const hasData = projects.length > 0 || (dashboardSummary && dashboardSummary.totalFiles > 0);
   document.getElementById("dashboardEmpty").style.display = hasData ? "none" : "block";
@@ -635,29 +1016,38 @@ function refreshAllUI() {
   document.getElementById("navCollectionsCount").textContent = uniqueColsCount;
 
   const missingCount = projects.filter((p) => p.missingOnDisk).length;
-  document.getElementById("dashClearMissingBtn").style.display = missingCount > 0 ? "inline-flex" : "none";
-  document.getElementById("dashMissingCountSpan").textContent = missingCount;
-  document.getElementById("catClearMissingBtn").style.display = missingCount > 0 ? "inline-flex" : "none";
-  document.getElementById("catMissingCountSpan").textContent = missingCount;
+  const dashMissBtn = document.getElementById("dashClearMissingBtn");
+  const catMissBtn = document.getElementById("catClearMissingBtn");
+  dashMissBtn.style.display = missingCount > 0 ? "inline-flex" : "none";
+  dashMissBtn.textContent = t("btnDeleteMissing", { n: missingCount });
+  catMissBtn.style.display = missingCount > 0 ? "inline-flex" : "none";
+  catMissBtn.textContent = t("btnDeleteMissing", { n: missingCount });
 
   const restBtn = document.getElementById("restoreIgnoredBtn");
   restBtn.style.display = ignoredIds.length > 0 ? "inline-flex" : "none";
-  document.getElementById("ignoredCountSpan").textContent = ignoredIds.length;
+  restBtn.textContent = t("btnRestoreIgnored", { n: ignoredIds.length });
 
-  if (serverOnline) {
-    document.getElementById("statusDot").className = "dot online";
-    document.getElementById("statusText").textContent = "Conectado à mídia";
-    document.getElementById("statusFolder").textContent = `${currentRootName} (Capas WebP)`;
-  }
-  if (dashboardSummary?.scannedAt) {
-    const dt = new Date(dashboardSummary.scannedAt);
-    document.getElementById("scanTimestamp").textContent =
-      `Pasta: ${currentRootName} • Atualizado às ${dt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
-  }
-  if (hasData) renderDashboard();
+  updateGlobalStatusOnly();
   populateCatalogFilters();
-  renderCatalog();
-  renderCollectionsView();
+
+  dirtyViews.dashboard = true;
+  dirtyViews.catalog = true;
+  dirtyViews.collections = true;
+  dirtyViews.download = true;
+
+  if (activeView === "dashboard") {
+    if (hasData) renderDashboard();
+    dirtyViews.dashboard = false;
+  } else if (activeView === "catalog") {
+    renderCatalog();
+    dirtyViews.catalog = false;
+  } else if (activeView === "collections") {
+    renderCollectionsView();
+    dirtyViews.collections = false;
+  } else if (activeView === "download") {
+    renderDownloadView();
+    dirtyViews.download = false;
+  }
 }
 
 function renderDashboard() {
@@ -667,14 +1057,14 @@ function renderDashboard() {
   const done = projects.filter((p) => p.status === "Concluído").length;
 
   document.getElementById("kpiCatalogTotal").textContent = projects.length;
-  document.getElementById("kpiCatalogSub").textContent = `${novo} novo(s) • ${done} concluído(s)`;
+  document.getElementById("kpiCatalogSub").textContent = t("kpiCatalogSub", { novo, done });
   document.getElementById("kpiTotalFiles").textContent = d.totalFiles;
-  document.getElementById("kpiFilesSub").textContent = `${d.totalFolders} pastas na mídia`;
+  document.getElementById("kpiFilesSub").textContent = t("kpiFilesSub", { folders: d.totalFolders });
   const pdo = d.categories.pdo.count, pdf = d.categories.pdf.count;
   document.getElementById("kpiTemplates").textContent = pdo + pdf;
   document.getElementById("kpiTemplatesSub").textContent = `${pdo} .pdo / ${pdf} .pdf`;
   document.getElementById("kpiTotalSize").textContent = formatBytes(d.totalSize);
-  document.getElementById("kpiSizeSub").textContent = `Média de ${formatBytes(projects.length ? d.totalSize / projects.length : 0)} por modelo`;
+  document.getElementById("kpiSizeSub").textContent = t("kpiSizeSub", { avg: formatBytes(projects.length ? d.totalSize / projects.length : 0) });
 
   renderDonut(d.categories, d.totalFiles);
   renderDiagnostics(d);
@@ -698,7 +1088,7 @@ function renderDonut(categories, total) {
         stroke-dasharray="${dash} ${circ - dash}" stroke-dashoffset="${-offset}" transform="rotate(-90 ${cx} ${cy})" />`;
       offset += dash;
     }
-    legendHtml += `<div class="legend-row"><div class="legend-left"><span class="legend-swatch" style="background: ${rule.color};"></span><span>${rule.label}</span></div><div class="legend-right"><span>${formatBytes(cat.size)}</span><strong>${cat.count} (${pct.toFixed(0)}%)</strong></div></div>`;
+    legendHtml += `<div class="legend-row"><div class="legend-left"><span class="legend-swatch" style="background: ${rule.color};"></span><span>${escapeHtml(t(rule.i18nKey))}</span></div><div class="legend-right"><span>${cat.size ? formatBytes(cat.size) : ""}</span><strong>${cat.count} (${pct.toFixed(0)}%)</strong></div></div>`;
   }
   svg.innerHTML = paths;
   legend.innerHTML = legendHtml;
@@ -709,21 +1099,21 @@ function renderDiagnostics(d) {
   const noTemplate = projects.filter((p) => !p.missingOnDisk && !(p.stats?.pdo) && !(p.stats?.pdf)).length;
   const missing = projects.filter((p) => p.missingOnDisk).length;
   const items = [
-    { title: "Pacotes compactados (.zip / .rar / .7z)", desc: "Você pode extrair .zips direto no modal do modelo.", value: d.categories.zip.count, tone: d.categories.zip.count ? "amber" : "green" },
-    { title: "Modelos sem capa", desc: "Adicione uma capa pelo modal do card.", value: noCover, tone: noCover ? "amber" : "green" },
-    { title: "Pastas sem molde (.pdo ou .pdf)", desc: "Pastas apenas com imagens ou compactados.", value: noTemplate, tone: noTemplate ? "purple" : "green" },
-    { title: "Ausentes na mídia", desc: "No catalogo.json, mas não achados na pasta.", value: missing, tone: missing ? "rose" : "green" }
+    { title: t("diagZipTitle"), desc: t("diagZipDesc"), value: d.categories.zip.count, tone: d.categories.zip.count ? "amber" : "green" },
+    { title: t("diagNoCoverTitle"), desc: t("diagNoCoverDesc"), value: noCover, tone: noCover ? "amber" : "green" },
+    { title: t("diagNoTplTitle"), desc: t("diagTplDesc"), value: noTemplate, tone: noTemplate ? "purple" : "green" },
+    { title: t("diagMissingTitle"), desc: t("diagMissingDesc"), value: missing, tone: missing ? "rose" : "green" }
   ];
   document.getElementById("diagnosticsList").innerHTML = items.map((item) => `
     <div class="diag-item">
-      <div><div class="diag-title">${item.title}</div><div class="diag-desc">${item.desc}</div></div>
+      <div><div class="diag-title">${escapeHtml(item.title)}</div><div class="diag-desc">${escapeHtml(item.desc)}</div></div>
       <span class="diag-badge" style="background: var(--${item.tone}-soft); color: var(--${item.tone});">${item.value}</span>
     </div>`).join("");
 }
 
 function renderExtensions(exts, total) {
   const el = document.getElementById("extensionsList");
-  if (!exts.length) { el.innerHTML = `<p style="color: var(--text-muted); font-size: 0.85rem;">Sem dados.</p>`; return; }
+  if (!exts.length) { el.innerHTML = `<p style="color: var(--text-muted); font-size: 0.85rem;">${escapeHtml(fullScanDone ? t("noData") : t("calculating"))}</p>`; return; }
   const max = exts[0].count || 1;
   el.innerHTML = exts.map((item) => {
     const w = Math.max(4, Math.round((item.count / max) * 100));
@@ -737,9 +1127,9 @@ function renderDashboardFoldersTable() {
   const q = document.getElementById("folderSearch").value.trim().toLowerCase();
   const sortBy = document.getElementById("folderSort").value;
   let rows = projects.filter((p) => p.title.toLowerCase().includes(q) || p.folderPath.toLowerCase().includes(q));
-  rows.sort((a, b) => sortBy === "size" ? (b.stats?.size || 0) - (a.stats?.size || 0) : sortBy === "name" ? a.title.localeCompare(b.title, "pt-BR") : (b.stats?.files || 0) - (a.stats?.files || 0));
+  rows.sort((a, b) => sortBy === "size" ? (b.stats?.size || 0) - (a.stats?.size || 0) : sortBy === "name" ? a.title.localeCompare(b.title) : (b.stats?.files || 0) - (a.stats?.files || 0));
   const limited = rows.slice(0, 10);
-  if (!limited.length) { tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 20px;">Nenhum projeto.</td></tr>`; return; }
+  if (!limited.length) { tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 20px;">${escapeHtml(t("noProjectRow"))}</td></tr>`; return; }
 
   tbody.innerHTML = limited.map((p) => {
     const s = p.stats || {};
@@ -748,7 +1138,7 @@ function renderDashboardFoldersTable() {
     if (s.pdf) pills.push(`<span class="type-pill pill-pdf">${s.pdf} PDF</span>`);
     if (s.img) pills.push(`<span class="type-pill pill-img">${s.img} IMG</span>`);
     if (s.zip) pills.push(`<span class="type-pill pill-zip">${s.zip} ZIP</span>`);
-    if (s.other) pills.push(`<span class="type-pill pill-other">${s.other} Outros</span>`);
+    if (s.other) pills.push(`<span class="type-pill pill-other">${s.other} ${isEn() ? "Other" : "Outros"}</span>`);
     return `<tr style="cursor: pointer;" data-open-project="${escapeHtml(p.id)}">
       <td><strong>${escapeHtml(p.title)}</strong><div style="font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(p.folderPath)}</div></td>
       <td>${s.files || 0}</td><td>${formatBytes(s.size || 0)}</td>
@@ -757,7 +1147,7 @@ function renderDashboardFoldersTable() {
   }).join("");
 }
 
-document.getElementById("folderSearch").addEventListener("input", renderDashboardFoldersTable);
+document.getElementById("folderSearch").addEventListener("input", debounce(renderDashboardFoldersTable, 150));
 document.getElementById("folderSort").addEventListener("change", renderDashboardFoldersTable);
 document.getElementById("foldersTableBody").addEventListener("click", (e) => {
   const tr = e.target.closest("tr[data-open-project]");
@@ -765,7 +1155,7 @@ document.getElementById("foldersTableBody").addEventListener("click", (e) => {
 });
 
 // =========================================================
-// VIEW: COLEÇÕES (MENU LATERAL)
+// VIEW: COLEÇÕES
 // =========================================================
 function renderCollectionsView() {
   const stats = new Map();
@@ -779,22 +1169,22 @@ function renderCollectionsView() {
   }
 
   const query = document.getElementById("colSearch").value.trim().toLowerCase();
-  const allCols = Array.from(stats.entries()).sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
+  const allCols = Array.from(stats.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   const filteredCols = query ? allCols.filter(([name]) => name.toLowerCase().includes(query)) : allCols;
 
   const container = document.getElementById("collectionsListContainer");
   const summary = document.getElementById("collectionsSummaryText");
 
   if (!allCols.length) {
-    summary.textContent = "Nenhuma coleção cadastrada no momento.";
-    container.innerHTML = `<div style="text-align: center; padding: 36px; color: var(--text-muted);">Nenhum modelo possui coleção definida ainda. Você pode criar coleções no Importador ou editando um modelo no Catálogo.</div>`;
+    summary.textContent = t("colNoneTitle");
+    container.innerHTML = `<div style="text-align: center; padding: 36px; color: var(--text-muted);">${escapeHtml(t("colNoneBody"))}</div>`;
     return;
   }
 
-  summary.textContent = `${allCols.length} coleção(ões) cadastrada(s) no catalogo.json`;
+  summary.textContent = t("colCountSummary", { n: allCols.length });
 
   if (!filteredCols.length) {
-    container.innerHTML = `<div style="text-align: center; padding: 28px; color: var(--text-muted);">Nenhuma coleção encontrada para "${escapeHtml(query)}".</div>`;
+    container.innerHTML = `<div style="text-align: center; padding: 28px; color: var(--text-muted);">${escapeHtml(t("colNotFound", { q: query }))}</div>`;
     return;
   }
 
@@ -802,23 +1192,22 @@ function renderCollectionsView() {
     <div class="file-row" style="flex-wrap: wrap; gap: 10px;">
       <div style="display: flex; align-items: center; gap: 10px; flex: 1; min-width: 240px;">
         <input class="input" type="text" value="${escapeHtml(colName)}" data-col-input="${idx}" style="flex: 1; min-width: 150px;" />
-        <span class="nav-badge" style="white-space: nowrap;">${info.total} modelo(s)${info.done ? ` • ${info.done} concluído(s)` : ""}</span>
+        <span class="nav-badge" style="white-space: nowrap;">${escapeHtml(t("colBadgeModels", { n: info.total }))}${info.done ? escapeHtml(t("colBadgeDone", { n: info.done })) : ""}</span>
       </div>
       <div style="display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap;">
-        <button class="btn btn-sm" type="button" data-col-view="${escapeHtml(colName)}">Ver no Catálogo</button>
-        <button class="btn btn-primary btn-sm" type="button" data-col-save="${escapeHtml(colName)}" data-col-idx="${idx}">Renomear</button>
-        <button class="btn btn-danger btn-sm" type="button" data-col-remove="${escapeHtml(colName)}">Remover</button>
+        <button class="btn btn-sm" type="button" data-col-view="${escapeHtml(colName)}">${escapeHtml(t("btnViewInCatalog"))}</button>
+        <button class="btn btn-primary btn-sm" type="button" data-col-save="${escapeHtml(colName)}" data-col-idx="${idx}">${escapeHtml(t("btnRename"))}</button>
+        <button class="btn btn-danger btn-sm" type="button" data-col-remove="${escapeHtml(colName)}">${escapeHtml(t("btnRemove"))}</button>
       </div>
     </div>`).join("");
 }
 
-document.getElementById("colSearch").addEventListener("input", renderCollectionsView);
+document.getElementById("colSearch").addEventListener("input", debounce(renderCollectionsView, 150));
 
 document.getElementById("collectionsListContainer").addEventListener("click", async (e) => {
   const viewBtn = e.target.closest("button[data-col-view]");
   if (viewBtn) {
-    const colName = viewBtn.dataset.colView;
-    document.getElementById("catFilterCollection").value = colName;
+    document.getElementById("catFilterCollection").value = viewBtn.dataset.colView;
     switchView("catalog");
     return;
   }
@@ -830,12 +1219,15 @@ document.getElementById("collectionsListContainer").addEventListener("click", as
     const inputEl = document.querySelector(`input[data-col-input="${idx}"]`);
     const newName = inputEl ? inputEl.value.trim() : "";
 
-    if (!newName) return showToast("Digite um nome válido para a coleção.");
-    if (newName === oldName) return showToast("O nome da coleção não foi alterado.");
+    if (!newName) return showToast(isEn() ? "Enter a valid collection name." : "Digite um nome válido para a coleção.");
+    if (newName === oldName) return showToast(isEn() ? "Collection name unchanged." : "O nome da coleção não foi alterado.");
 
     const existsTarget = projects.some((p) => (p.collection || "").trim() === newName);
     if (existsTarget) {
-      if (!confirm(`A coleção "${newName}" já existe.\n\nDeseja unificar todos os modelos de "${oldName}" dentro de "${newName}"?`)) return;
+      const msg = isEn()
+        ? `Collection "${newName}" already exists.\n\nMerge all models from "${oldName}" into "${newName}"?`
+        : `A coleção "${newName}" já existe.\n\nDeseja unificar todos os modelos de "${oldName}" dentro de "${newName}"?`;
+      if (!confirm(msg)) return;
     }
 
     const nowIso = new Date().toISOString();
@@ -844,6 +1236,7 @@ document.getElementById("collectionsListContainer").addEventListener("click", as
       if ((p.collection || "").trim() === oldName) {
         p.collection = newName;
         p.updatedAt = nowIso;
+        withSearchIndex(p);
         changed++;
       }
     }
@@ -851,22 +1244,22 @@ document.getElementById("collectionsListContainer").addEventListener("click", as
     const filterSel = document.getElementById("catFilterCollection");
     if (filterSel.value === oldName) filterSel.value = newName;
 
-    setGlobalLoader("Atualizando coleções no catalogo.json...", 55, 90);
+    setGlobalLoader(isEn() ? "Updating collections in catalogo.json..." : "Atualizando coleções no catalogo.json...", 55, 90);
     await saveCatalogToDisk(false);
     refreshAllUI();
-    if (filterSel.value !== "all" && filterSel.value !== "__none__") {
-      filterSel.value = newName;
-      renderCatalog();
-    }
+    if (filterSel.value !== "all" && filterSel.value !== "__none__") filterSel.value = newName;
     hideGlobalLoader(true);
-    showToast(`Coleção "${oldName}" alterada para "${newName}" em ${changed} modelo(s)!`);
+    showToast(isEn() ? `Collection "${oldName}" renamed to "${newName}" on ${changed} model(s)!` : `Coleção "${oldName}" alterada para "${newName}" em ${changed} modelo(s)!`);
     return;
   }
 
   const removeBtn = e.target.closest("button[data-col-remove]");
   if (removeBtn) {
     const colName = removeBtn.dataset.colRemove;
-    if (!confirm(`Desvincular a coleção "${colName}" de todos os modelos?\n\n(Nenhum modelo nem arquivo no HD será apagado — eles apenas ficarão sem coleção.)`)) return;
+    const msg = isEn()
+      ? `Unlink collection "${colName}" from all models?\n\n(No models or files on drive will be deleted.)`
+      : `Desvincular a coleção "${colName}" de todos os modelos?\n\n(Nenhum modelo nem arquivo no HD será apagado — eles apenas ficarão sem coleção.)`;
+    if (!confirm(msg)) return;
 
     const nowIso = new Date().toISOString();
     let cleared = 0;
@@ -874,6 +1267,7 @@ document.getElementById("collectionsListContainer").addEventListener("click", as
       if ((p.collection || "").trim() === colName) {
         p.collection = "";
         p.updatedAt = nowIso;
+        withSearchIndex(p);
         cleared++;
       }
     }
@@ -881,11 +1275,99 @@ document.getElementById("collectionsListContainer").addEventListener("click", as
     const filterSel = document.getElementById("catFilterCollection");
     if (filterSel.value === colName) filterSel.value = "all";
 
-    setGlobalLoader("Removendo coleção no catalogo.json...", 55, 90);
+    setGlobalLoader(isEn() ? "Removing collection in catalogo.json..." : "Removendo coleção no catalogo.json...", 55, 90);
     await saveCatalogToDisk(false);
     refreshAllUI();
     hideGlobalLoader(true);
-    showToast(`Coleção "${colName}" removida de ${cleared} modelo(s).`);
+    showToast(isEn() ? `Collection "${colName}" removed from ${cleared} model(s).` : `Coleção "${colName}" removida de ${cleared} modelo(s).`);
+  }
+});
+
+// =========================================================
+// VIEW: DESCARREGAR COLEÇÃO EM .ZIP
+// =========================================================
+function renderDownloadView() {
+  const sel = document.getElementById("dlCollectionSelect");
+  const btn = document.getElementById("dlDownloadBtn");
+  const card = document.getElementById("dlStatsCard");
+
+  const selectedCol = sel.value;
+  if (!selectedCol) {
+    btn.disabled = true;
+    card.style.display = "none";
+    return;
+  }
+
+  const allInCol = projects.filter((p) => (p.collection || "").trim() === selectedCol);
+  const availableInCol = allInCol.filter((p) => !p.missingOnDisk && p.id !== "__root__");
+  const doneCount = allInCol.filter((p) => p.status === "Concluído").length;
+
+  const catCounts = new Map();
+  let totalBytes = 0;
+  for (const p of availableInCol) {
+    const cat = (p.category || "Geral").trim() || "Geral";
+    catCounts.set(cat, (catCounts.get(cat) || 0) + 1);
+    totalBytes += Number(p.stats?.size) || 0;
+  }
+
+  const totalGb = (totalBytes / (1024 * 1024 * 1024)).toFixed(2);
+  const donePct = allInCol.length > 0 ? Math.round((doneCount / allInCol.length) * 100) : 0;
+
+  document.getElementById("dlSelectedTitle").textContent = `${t("labelCollection")}: ${selectedCol}`;
+  document.getElementById("dlTotalModels").textContent = allInCol.length;
+  document.getElementById("dlDoneModels").textContent = doneCount;
+  document.getElementById("dlDoneSub").textContent = t("dlDoneSub", { pct: donePct });
+  document.getElementById("dlTotalCategories").textContent = catCounts.size;
+  document.getElementById("dlTotalSizeGb").textContent = `${totalGb} GB`;
+  document.getElementById("dlTotalSizeSub").textContent = t("dlSizeSub", { size: formatBytes(totalBytes) });
+
+  const catBreakdownEl = document.getElementById("dlCategoryBreakdown");
+  const sortedCats = Array.from(catCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  catBreakdownEl.innerHTML = sortedCats.length
+    ? sortedCats.map(([cat, cnt]) => `<span class="type-pill pill-other" style="font-size: 0.78rem; padding: 5px 10px;">${escapeHtml(cat)} (${cnt})</span>`).join("")
+    : `<span style="color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(t("dlNoneAvailable"))}</span>`;
+
+  btn.disabled = !serverOnline || availableInCol.length === 0;
+  card.style.display = "block";
+}
+
+document.getElementById("dlCollectionSelect").addEventListener("change", renderDownloadView);
+
+document.getElementById("dlDownloadBtn").addEventListener("click", async () => {
+  if (!serverOnline) return showToast(isEn() ? "Launch via Abrir-PaperVault.bat to download." : "Abra pelo Abrir-PaperVault.bat para baixar a coleção.");
+  const colName = document.getElementById("dlCollectionSelect").value;
+  if (!colName) return;
+
+  const btn = document.getElementById("dlDownloadBtn");
+  const sel = document.getElementById("dlCollectionSelect");
+  btn.disabled = true;
+  sel.disabled = true;
+  setGlobalLoader(isEn() ? `Packaging "${colName}" into .zip (sorted by Category)...` : `Compactando coleção "${colName}" em .zip (separada por Categoria)...`, 20, 88);
+
+  try {
+    const res = await fetch("/api/prepare-collection-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ collection: colName })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "Zip error");
+
+    hideGlobalLoader(true, (isEn() ? "Download ready: " : "Download pronto: ") + data.filename);
+    showToast(isEn() ? `Downloading "${data.filename}" (${data.files} files, ${formatBytes(data.size)})...` : `Baixando "${data.filename}" (${data.files} arquivo(s), ${formatBytes(data.size)})...`);
+
+    const a = document.createElement("a");
+    a.href = `/api/download-zip?token=${encodeURIComponent(data.token)}`;
+    a.download = data.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (err) {
+    hideGlobalLoader(false);
+    showToast((isEn() ? "Error creating .zip: " : "Erro ao gerar .zip: ") + err.message);
+  } finally {
+    sel.disabled = false;
+    renderDownloadView();
   }
 });
 
@@ -898,25 +1380,25 @@ let dupScanTimer = null;
 function updateDupRestoreButton() {
   const btn = document.getElementById("dupRestoreIgnoredBtn");
   btn.style.display = ignoredDupHashes.length > 0 ? "inline-flex" : "none";
-  document.getElementById("dupIgnoredCountSpan").textContent = ignoredDupHashes.length;
+  btn.textContent = t("btnRestoreIgnored", { n: ignoredDupHashes.length });
 }
 
 async function openDuplicatesModal() {
-  if (!serverOnline) return showToast("Abra pelo Abrir-PaperVault.bat para buscar duplicados.");
+  if (!serverOnline) return showToast(isEn() ? "Launch via Abrir-PaperVault.bat to find duplicates." : "Abra pelo Abrir-PaperVault.bat para buscar duplicados.");
 
   duplicatesModal.classList.add("open");
   updateDupRestoreButton();
-  document.getElementById("dupSummaryText").textContent = "Analisando arquivos e calculando assinaturas SHA-256...";
+  document.getElementById("dupSummaryText").textContent = isEn() ? "Analyzing files and computing SHA-256 hashes..." : "Analisando arquivos e calculando assinaturas SHA-256...";
   document.getElementById("dupListContainer").innerHTML = `
     <div style="padding: 28px 16px; display: flex; flex-direction: column; gap: 10px;">
       <div style="display: flex; justify-content: space-between; font-size: 0.85rem; font-weight: 600;">
-        <span>Lendo mídia e comparando hashes SHA-256...</span>
+        <span>${isEn() ? "Reading drive and comparing SHA-256 hashes..." : "Lendo mídia e comparando hashes SHA-256..."}</span>
         <span id="dupScanPct" style="color: var(--text-muted);">12%</span>
       </div>
       <div class="ext-bar-bg">
         <div class="ext-bar-fill" id="dupScanFill" style="width: 12%; transition: width 0.3s ease;"></div>
       </div>
-      <div style="font-size: 0.76rem; color: var(--text-muted);">Em pendrives, esta etapa pode levar alguns segundos dependendo da quantidade de arquivos.</div>
+      <div style="font-size: 0.76rem; color: var(--text-muted);">${isEn() ? "Hashing only files with matching byte sizes." : "Calculando apenas para arquivos com tamanho igual."}</div>
     </div>`;
 
   let dupPct = 12;
@@ -935,13 +1417,13 @@ async function openDuplicatesModal() {
   document.getElementById("dupMarkExtrasBtn").disabled = true;
   document.getElementById("dupUncheckAllBtn").disabled = true;
   document.getElementById("dupDeleteSelectedBtn").disabled = true;
-  document.getElementById("dupSelectedInfo").textContent = "0 arquivo(s) selecionado(s)";
+  document.getElementById("dupSelectedInfo").textContent = t("dupSelectedInfo", { n: 0, size: "0 B" });
 
   try {
     const res = await fetch("/api/duplicates", { cache: "no-store" });
     const data = await res.json();
     clearInterval(dupScanTimer);
-    if (!res.ok || !data.ok) throw new Error(data.error || "Falha ao buscar duplicados");
+    if (!res.ok || !data.ok) throw new Error(data.error || "Scan error");
 
     const ignoredHashSet = new Set(ignoredDupHashes);
     const rawGroups = Array.isArray(data.groups) ? data.groups : (data.groups ? [data.groups] : []);
@@ -952,7 +1434,7 @@ async function openDuplicatesModal() {
         const files = Array.isArray(g.files) ? g.files : (g.files ? [g.files] : []);
         files.sort((a, b) => {
           const score = (f) => (f.folder === "(Raiz)" ? 2 : f.folder.toLowerCase().startsWith("geral/") || f.folder.toLowerCase() === "geral" ? 1 : 0);
-          return score(a) - score(b) || a.relPath.localeCompare(b.relPath, "pt-BR");
+          return score(a) - score(b) || a.relPath.localeCompare(b.relPath);
         });
         return { hash: g.hash, size: Number(g.size) || 0, files };
       })
@@ -961,7 +1443,7 @@ async function openDuplicatesModal() {
     renderDuplicatesList();
   } catch (err) {
     clearInterval(dupScanTimer);
-    document.getElementById("dupListContainer").innerHTML = `<div style="color: var(--rose); padding: 24px;">Erro: ${escapeHtml(err.message)}</div>`;
+    document.getElementById("dupListContainer").innerHTML = `<div style="color: var(--rose); padding: 24px;">${isEn() ? "Error" : "Erro"}: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -972,8 +1454,9 @@ function renderDuplicatesList() {
   updateDupRestoreButton();
 
   if (!duplicateGroups.length) {
-    document.getElementById("dupSummaryText").textContent = "Nenhum arquivo duplicado pendente!";
-    container.innerHTML = `<div style="text-align: center; padding: 36px; color: var(--green);"><strong>Tudo limpo!</strong> Nenhum arquivo idêntico repetido para revisar${ignoredDupHashes.length ? ` (${ignoredDupHashes.length} grupo(s) ignorado(s))` : ""}.</div>`;
+    document.getElementById("dupSummaryText").textContent = t("dupNoneTitle");
+    const igSuffix = ignoredDupHashes.length ? t("dupIgnoredSuffix", { n: ignoredDupHashes.length }) : "";
+    container.innerHTML = `<div style="text-align: center; padding: 36px; color: var(--green);">${t("dupAllCleanHtml", { ignored: escapeHtml(igSuffix) })}</div>`;
     markBtn.disabled = true;
     uncheckBtn.disabled = true;
     updateDupSelectionState();
@@ -983,32 +1466,37 @@ function renderDuplicatesList() {
   let wastedBytes = 0;
   for (const g of duplicateGroups) wastedBytes += g.size * Math.max(0, g.files.length - 1);
 
-  document.getElementById("dupSummaryText").textContent =
-    `${duplicateGroups.length} grupo(s) de arquivos idênticos • ${formatBytes(wastedBytes)} em cópias extras`;
+  document.getElementById("dupSummaryText").textContent = t("dupSummaryWasted", {
+    groups: duplicateGroups.length,
+    size: formatBytes(wastedBytes)
+  });
 
   markBtn.disabled = false;
   uncheckBtn.disabled = false;
 
   container.innerHTML = duplicateGroups.map((g, gIdx) => {
     const rowsHtml = g.files.map((f, fIdx) => `
-      <label class="file-row" style="cursor: pointer;">
-        <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+      <div class="file-row">
+        <label style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; cursor: pointer;">
           <input type="checkbox" class="dup-check" data-group="${gIdx}" data-path="${escapeHtml(f.relPath)}" data-size="${f.size}" />
           <div style="min-width: 0;">
             <div class="file-name">${escapeHtml(f.name)}</div>
-            <div style="font-size: 0.72rem; color: var(--text-muted); word-break: break-all;">Pasta: ${escapeHtml(f.folder)}</div>
+            <div style="font-size: 0.72rem; color: var(--text-muted); word-break: break-all;">${escapeHtml(t("dupFolderPrefix", { folder: f.folder }))}</div>
           </div>
+        </label>
+        <div class="file-actions" style="align-items: center;">
+          <span style="font-size: 0.74rem; color: var(--text-muted); white-space: nowrap;">${escapeHtml(fIdx === 0 ? t("dupOriginalSuggested") : t("dupCopy"))}</span>
+          <button class="btn btn-sm" type="button" data-dup-open="${escapeHtml(f.relPath)}" data-dup-folder="${escapeHtml(f.folder)}">${escapeHtml(t("btnOpen"))}</button>
         </div>
-        <span style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap;">${fIdx === 0 ? "Original sugerido" : "Cópia"}</span>
-      </label>`).join("");
+      </div>`).join("");
 
     return `
       <div style="padding: 14px; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px;">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.82rem;">
-          <strong>${escapeHtml(g.files[0]?.name || "Arquivo")} (${g.files.length} cópias)</strong>
+          <strong>${escapeHtml(g.files[0]?.name || "File")} ${escapeHtml(t("dupCopiesCount", { n: g.files.length }))}</strong>
           <div style="display: flex; align-items: center; gap: 10px;">
-            <span style="color: var(--amber); font-weight: 600;">${formatBytes(g.size)} cada</span>
-            <button class="btn btn-sm" type="button" data-dup-ignore="${escapeHtml(g.hash)}">Ignorar</button>
+            <span style="color: var(--amber); font-weight: 600;">${escapeHtml(t("dupEachSize", { size: formatBytes(g.size) }))}</span>
+            <button class="btn btn-sm" type="button" data-dup-ignore="${escapeHtml(g.hash)}">${escapeHtml(t("btnIgnore"))}</button>
           </div>
         </div>
         <div style="display: flex; flex-direction: column; gap: 6px;">${rowsHtml}</div>
@@ -1022,7 +1510,7 @@ function updateDupSelectionState() {
   const checked = Array.from(document.querySelectorAll(".dup-check:checked"));
   let totalBytes = 0;
   for (const cb of checked) totalBytes += Number(cb.dataset.size) || 0;
-  document.getElementById("dupSelectedInfo").textContent = `${checked.length} arquivo(s) selecionado(s) (${formatBytes(totalBytes)})`;
+  document.getElementById("dupSelectedInfo").textContent = t("dupSelectedInfo", { n: checked.length, size: formatBytes(totalBytes) });
   document.getElementById("dupDeleteSelectedBtn").disabled = checked.length === 0;
 }
 
@@ -1031,24 +1519,42 @@ document.getElementById("dupListContainer").addEventListener("change", (e) => {
 });
 
 document.getElementById("dupListContainer").addEventListener("click", async (e) => {
+  const openBtn = e.target.closest("button[data-dup-open]");
+  if (openBtn) {
+    const relPath = openBtn.dataset.dupOpen;
+    const folder = openBtn.dataset.dupFolder || "";
+    const ext = relPath.includes(".") ? relPath.split(".").pop().toLowerCase() : "";
+    const fileUrl = "/files/" + encodeRelPath(relPath);
+
+    if (["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg"].includes(ext)) {
+      document.getElementById("lightboxImg").src = fileUrl;
+      document.getElementById("lightbox").classList.add("open");
+    } else if (["pdf", "txt", "log", "json", "xml", "html"].includes(ext)) {
+      window.open(fileUrl, "_blank");
+    } else {
+      openFolderInExplorer(folder === "(Raiz)" ? "" : folder);
+    }
+    return;
+  }
+
   const btn = e.target.closest("button[data-dup-ignore]");
   if (!btn) return;
   const hash = btn.dataset.dupIgnore;
   if (!hash) return;
   if (!ignoredDupHashes.includes(hash)) ignoredDupHashes.push(hash);
   duplicateGroups = duplicateGroups.filter((g) => g.hash !== hash);
-  setGlobalLoader("Salvando preferência no catalogo.json...", 60, 90);
+  setGlobalLoader(isEn() ? "Saving preference to catalogo.json..." : "Salvando preferência no catalogo.json...", 60, 90);
   await saveCatalogToDisk(false);
   hideGlobalLoader(true);
   renderDuplicatesList();
-  showToast("Grupo ignorado e salvo no catalogo.json!");
+  showToast(isEn() ? "Group ignored and saved to catalogo.json!" : "Grupo ignorado e salvo no catalogo.json!");
 });
 
 document.getElementById("dupRestoreIgnoredBtn").addEventListener("click", async () => {
   if (!ignoredDupHashes.length) return;
   ignoredDupHashes = [];
   await saveCatalogToDisk(false);
-  showToast("Grupos de duplicados ignorados foram restaurados.");
+  showToast(isEn() ? "Ignored duplicate groups restored." : "Grupos de duplicados ignorados foram restaurados.");
   await openDuplicatesModal();
 });
 
@@ -1056,12 +1562,8 @@ document.getElementById("dupMarkExtrasBtn").addEventListener("click", () => {
   const seenGroup = new Set();
   document.querySelectorAll(".dup-check").forEach((cb) => {
     const g = cb.dataset.group;
-    if (!seenGroup.has(g)) {
-      seenGroup.add(g);
-      cb.checked = false;
-    } else {
-      cb.checked = true;
-    }
+    if (!seenGroup.has(g)) { seenGroup.add(g); cb.checked = false; }
+    else cb.checked = true;
   });
   updateDupSelectionState();
 });
@@ -1086,16 +1588,22 @@ document.getElementById("dupDeleteSelectedBtn").addEventListener("click", async 
   }
 
   if (fullWipeGroups > 0) {
-    if (!confirm(`ATENÇÃO: Em ${fullWipeGroups} grupo(s) você marcou TODAS as cópias (não sobrará nenhuma).\n\nDeseja continuar mesmo assim?`)) return;
+    const msg = isEn()
+      ? `WARNING: In ${fullWipeGroups} group(s) you selected ALL copies (none will remain).\n\nContinue anyway?`
+      : `ATENÇÃO: Em ${fullWipeGroups} grupo(s) você marcou TODAS as cópias (não sobrará nenhuma).\n\nDeseja continuar mesmo assim?`;
+    if (!confirm(msg)) return;
   } else {
-    if (!confirm(`Excluir permanentemente ${checked.length} arquivo(s) duplicado(s)?`)) return;
+    const msg = isEn()
+      ? `Permanently delete ${checked.length} duplicate file(s)?`
+      : `Excluir permanentemente ${checked.length} arquivo(s) duplicado(s)?`;
+    if (!confirm(msg)) return;
   }
 
   const relPaths = checked.map((cb) => cb.dataset.path);
   const delBtn = document.getElementById("dupDeleteSelectedBtn");
   delBtn.disabled = true;
-  delBtn.textContent = "Excluindo...";
-  setGlobalLoader(`Excluindo ${relPaths.length} arquivo(s) da mídia...`, 35, 85);
+  delBtn.textContent = isEn() ? "Deleting..." : "Excluindo...";
+  setGlobalLoader(isEn() ? `Deleting ${relPaths.length} file(s)...` : `Excluindo ${relPaths.length} arquivo(s) da mídia...`, 35, 85);
 
   try {
     const res = await fetch("/api/delete-files", {
@@ -1104,24 +1612,25 @@ document.getElementById("dupDeleteSelectedBtn").addEventListener("click", async 
       body: JSON.stringify({ relPaths })
     });
     const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.error || "Erro ao excluir arquivos");
+    if (!res.ok || !data.ok) throw new Error(data.error || "Delete error");
 
-    const touchedFolders = new Set(relPaths.map((r) => (r.includes("/") ? r.replace(/\/[^/]+$/, "") : "__root__")));
-    await syncFromServer(false);
+    const touchedFolders = Array.from(new Set(relPaths.map((r) => (r.includes("/") ? r.replace(/\/[^/]+$/, "") : "__root__"))));
+    await syncSpecificFolders(touchedFolders);
     const beforeLen = projects.length;
-    projects = projects.filter((p) => !(p.missingOnDisk && touchedFolders.has(p.id)));
+    projects = projects.filter((p) => !(p.missingOnDisk && touchedFolders.includes(p.id)));
     if (projects.length !== beforeLen) {
       await saveCatalogToDisk(false);
       refreshAllUI();
     }
 
-    showToast(`${data.deleted || relPaths.length} arquivo(s) duplicado(s) excluído(s)!`);
+    hideGlobalLoader(true);
+    showToast(isEn() ? `${data.deleted || relPaths.length} duplicate file(s) deleted!` : `${data.deleted || relPaths.length} arquivo(s) duplicado(s) excluído(s)!`);
     await openDuplicatesModal();
   } catch (err) {
     hideGlobalLoader(false);
-    showToast("Erro: " + err.message);
+    showToast((isEn() ? "Error: " : "Erro: ") + err.message);
   } finally {
-    delBtn.textContent = "Excluir Selecionados do HD";
+    delBtn.textContent = t("btnDeleteSelected");
     updateDupSelectionState();
   }
 });
@@ -1139,42 +1648,42 @@ duplicatesModal.addEventListener("click", (e) => { if (e.target === duplicatesMo
 // CATALOG
 // =========================================================
 function fillCollectionSelect(selEl, cols, selectedVal) {
-  selEl.innerHTML = `<option value="">Sem coleção</option>` +
+  selEl.innerHTML = `<option value="">${escapeHtml(t("noCollection"))}</option>` +
     cols.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("") +
-    `<option value="__new__">+ Nova coleção...</option>`;
-  if (selectedVal === "__new__" || cols.includes(selectedVal)) {
-    selEl.value = selectedVal;
-  } else {
-    selEl.value = "";
-  }
+    `<option value="__new__">${escapeHtml(t("optNewCollection"))}</option>`;
+  if (selectedVal === "__new__" || cols.includes(selectedVal)) selEl.value = selectedVal;
+  else selEl.value = "";
 }
 
 function populateCatalogFilters() {
-  const cats = Array.from(new Set(["Geral", ...projects.map((p) => p.category || "Geral")])).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const cats = Array.from(new Set(["Geral", ...projects.map((p) => p.category || "Geral")])).sort((a, b) => a.localeCompare(b));
   const catSel = document.getElementById("catFilterCategory");
   const prevCat = catSel.value;
-  catSel.innerHTML = `<option value="all">Todas Categorias</option>` + cats.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
+  catSel.innerHTML = `<option value="all">${escapeHtml(t("allCategories"))}</option>` + cats.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
   if (cats.includes(prevCat)) catSel.value = prevCat;
   document.getElementById("categoryDatalist").innerHTML = cats.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("");
 
   const impCatSel = document.getElementById("impCategorySelect");
   const prevImpCat = impCatSel.value;
   impCatSel.innerHTML = cats.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("") +
-    `<option value="__new__">+ Nova categoria...</option>`;
-  if (prevImpCat === "__new__" || cats.includes(prevImpCat)) {
-    impCatSel.value = prevImpCat;
-  } else {
-    impCatSel.value = cats.includes("Geral") ? "Geral" : (cats[0] || "Geral");
-  }
+    `<option value="__new__">${escapeHtml(t("optNewCategory"))}</option>`;
+  if (prevImpCat === "__new__" || cats.includes(prevImpCat)) impCatSel.value = prevImpCat;
+  else impCatSel.value = cats.includes("Geral") ? "Geral" : (cats[0] || "Geral");
   toggleNewInput("impCategorySelect", "impNewCategory");
   updateImportPathPreview();
 
-  const cols = Array.from(new Set(projects.map((p) => (p.collection || "").trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const cols = Array.from(new Set(projects.map((p) => (p.collection || "").trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
   const colFilterSel = document.getElementById("catFilterCollection");
   const prevColFilter = colFilterSel.value;
-  colFilterSel.innerHTML = `<option value="all">Todas Coleções</option><option value="__none__">Sem coleção</option>` +
+  colFilterSel.innerHTML = `<option value="all">${escapeHtml(t("allCollections"))}</option><option value="__none__">${escapeHtml(t("noCollection"))}</option>` +
     cols.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
   if (prevColFilter === "__none__" || cols.includes(prevColFilter)) colFilterSel.value = prevColFilter;
+
+  const dlColSel = document.getElementById("dlCollectionSelect");
+  const prevDlCol = dlColSel.value;
+  dlColSel.innerHTML = `<option value="">${escapeHtml(t("dlSelectPh"))}</option>` +
+    cols.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
+  if (cols.includes(prevDlCol)) dlColSel.value = prevDlCol;
 
   const impColSel = document.getElementById("impCollectionSelect");
   fillCollectionSelect(impColSel, cols, impColSel.value);
@@ -1190,7 +1699,7 @@ function populateCatalogFilters() {
   });
   const scaleSel = document.getElementById("catFilterScale");
   const prevScale = scaleSel.value;
-  scaleSel.innerHTML = `<option value="all">Todas Escalas</option>` + scales.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
+  scaleSel.innerHTML = `<option value="all">${escapeHtml(t("allScales"))}</option>` + scales.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
   if (scales.includes(prevScale)) scaleSel.value = prevScale;
 }
 
@@ -1206,10 +1715,7 @@ function renderCatalog() {
   const sortBy = document.getElementById("catSort").value;
 
   let filtered = projects.filter((p) => {
-    if (q) {
-      const hay = [p.title, p.folderPath, p.category, p.collection, p.scale, p.paperType, p.notes, ...(p.tags || [])].join(" ").toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+    if (q && !(p._searchText || buildSearchText(p)).includes(q)) return false;
     if (fCat !== "all" && (p.category || "Geral") !== fCat) return false;
     if (fCol === "__none__") { if ((p.collection || "").trim() !== "") return false; }
     else if (fCol !== "all" && (p.collection || "") !== fCol) return false;
@@ -1225,35 +1731,47 @@ function renderCatalog() {
   });
 
   filtered.sort((a, b) => {
-    if (sortBy === "name") return a.title.localeCompare(b.title, "pt-BR");
+    if (sortBy === "name") return a.title.localeCompare(b.title);
     if (sortBy === "size") return (b.stats?.size || 0) - (a.stats?.size || 0);
     if (sortBy === "status") return (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9);
     return (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
   });
 
   const sliced = filtered.slice(0, catalogVisibleLimit);
-  document.getElementById("catalogCountLabel").textContent = `Exibindo ${sliced.length} de ${filtered.length} modelos (${projects.length} total)`;
+  document.getElementById("catalogCountLabel").textContent = t("catalogShowing", {
+    shown: sliced.length,
+    filtered: filtered.length,
+    total: projects.length
+  });
 
   const loadMoreBtn = document.getElementById("loadMoreBtn");
   loadMoreBtn.style.display = filtered.length > catalogVisibleLimit ? "inline-flex" : "none";
 
   if (!sliced.length) {
-    grid.innerHTML = `<div class="card" style="grid-column: 1 / -1; text-align: center; padding: 36px; color: var(--text-muted);">Nenhum papercraft encontrado.</div>`;
+    grid.innerHTML = `<div class="card" style="grid-column: 1 / -1; text-align: center; padding: 36px; color: var(--text-muted);">${escapeHtml(t("catalogNoneFound"))}</div>`;
     return;
   }
 
   grid.innerHTML = sliced.map((p) => {
     const s = p.stats || {};
-    const statusLabel = p.missingOnDisk ? "Ausente" : (p.status || "Novo");
-    const statusClass = `status-${statusLabel.replace(/\s+/g, "")}`;
-    const coverHtml = p.cover
-      ? `<img src="${p.cover}" alt="${escapeHtml(p.title)}" loading="lazy" />`
-      : `<div class="craft-cover-placeholder"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span>Sem capa</span></div>`;
+    const statusKey = p.missingOnDisk ? "Ausente" : (p.status || "Novo");
+    const statusClass = `status-${statusKey.replace(/\s+/g, "")}`;
+
+    let coverHtml;
+    if (p.cover) {
+      const memSrc = coverMemCache.get(p.cover);
+      if (memSrc) coverHtml = `<img src="${memSrc}" alt="${escapeHtml(p.title)}" loading="lazy" />`;
+      else if (p.cover.startsWith("data:") || p.cover.startsWith("blob:")) coverHtml = `<img src="${p.cover}" alt="${escapeHtml(p.title)}" loading="lazy" />`;
+      else coverHtml = `<img data-cover-url="${escapeHtml(p.cover)}" alt="${escapeHtml(p.title)}" loading="lazy" />`;
+    } else {
+      coverHtml = `<div class="craft-cover-placeholder"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span>${escapeHtml(t("noCoverLabel"))}</span></div>`;
+    }
+
     const badges = [];
     if (s.pdo) badges.push(`<span class="type-pill pill-pdo">PDO</span>`);
     if (s.pdf) badges.push(`<span class="type-pill pill-pdf">PDF</span>`);
     if (s.zip) badges.push(`<span class="type-pill pill-zip">ZIP</span>`);
-    const tagsHtml = (p.tags || []).slice(0, 3).map((t) => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join("");
+    const tagsHtml = (p.tags || []).slice(0, 3).map((tg) => `<span class="tag-chip">#${escapeHtml(tg)}</span>`).join("");
     const colHtml = p.collection
       ? `<div style="font-size: 0.72rem; font-weight: 600; color: var(--purple); background: var(--purple-soft); padding: 2px 8px; border-radius: 6px; align-self: flex-start;">${escapeHtml(p.collection)}</div>`
       : "";
@@ -1263,15 +1781,15 @@ function renderCatalog() {
     let progressHtml = "";
     if (totalP > 0 && (doneP > 0 || p.status === "Montando" || p.status === "Imprimindo")) {
       const pct = Math.min(100, Math.round((doneP / totalP) * 100));
-      progressHtml = `<div class="craft-progress"><div class="craft-progress-label"><span>Progresso</span><span>${doneP}/${totalP} pág (${pct}%)</span></div><div class="craft-progress-bar"><div class="craft-progress-fill" style="width:${pct}%"></div></div></div>`;
+      progressHtml = `<div class="craft-progress"><div class="craft-progress-label"><span>${escapeHtml(t("progressLabel"))}</span><span>${doneP}/${totalP} ${escapeHtml(t("pagesShort"))} (${pct}%)</span></div><div class="craft-progress-bar"><div class="craft-progress-fill" style="width:${pct}%"></div></div></div>`;
     }
 
     return `<article class="craft-card ${p.missingOnDisk ? "missing" : ""}" data-project-id="${escapeHtml(p.id)}">
       <div class="craft-cover">
         ${coverHtml}
         <div class="cover-badges-top">
-          <span class="status-badge ${statusClass}">${escapeHtml(statusLabel)}</span>
-          ${p.difficulty ? `<span class="status-badge">${escapeHtml(p.difficulty)}</span>` : ""}
+          <span class="status-badge ${statusClass}">${escapeHtml(trStatus(statusKey))}</span>
+          ${p.difficulty ? `<span class="status-badge">${escapeHtml(trDiff(p.difficulty))}</span>` : ""}
         </div>
       </div>
       <div class="craft-body">
@@ -1281,17 +1799,20 @@ function renderCatalog() {
         ${tagsHtml ? `<div class="craft-tags">${tagsHtml}</div>` : ""}
         ${progressHtml}
         <div class="craft-footer">
-          <div class="pill-group">${badges.join("") || `<span>${s.files || 0} arq.</span>`}</div>
+          <div class="pill-group">${badges.join("") || `<span>${s.files || 0} ${escapeHtml(t("filesShort"))}</span>`}</div>
           <span>${formatBytes(s.size || 0)}</span>
         </div>
       </div>
     </article>`;
   }).join("");
+
+  hydrateCardCovers();
 }
 
 document.getElementById("loadMoreBtn").addEventListener("click", () => { catalogVisibleLimit += PAGE_SIZE; renderCatalog(); });
-["catSearch", "catFilterCategory", "catFilterCollection", "catFilterScale", "catFilterStatus", "catFilterDifficulty", "catFilterType", "catSort"].forEach((id) => {
-  document.getElementById(id).addEventListener(id === "catSearch" ? "input" : "change", () => { catalogVisibleLimit = PAGE_SIZE; renderCatalog(); });
+document.getElementById("catSearch").addEventListener("input", debounce(() => { catalogVisibleLimit = PAGE_SIZE; renderCatalog(); }, 150));
+["catFilterCategory", "catFilterCollection", "catFilterScale", "catFilterStatus", "catFilterDifficulty", "catFilterType", "catSort"].forEach((id) => {
+  document.getElementById(id).addEventListener("change", () => { catalogVisibleLimit = PAGE_SIZE; renderCatalog(); });
 });
 document.getElementById("resetFiltersBtn").addEventListener("click", () => {
   document.getElementById("catSearch").value = "";
@@ -1311,7 +1832,7 @@ document.getElementById("catalogGrid").addEventListener("click", (e) => {
 });
 
 // =========================================================
-// IMPORTER (ÚNICO, LOTE POR ARQUIVO E LOTE POR SUBPASTA)
+// IMPORTER
 // =========================================================
 const impDropzone = document.getElementById("impDropzone");
 const impFilesInput = document.getElementById("impFilesInput");
@@ -1322,8 +1843,7 @@ document.getElementById("impPickFilesBtn").addEventListener("click", () => { imp
 document.getElementById("impPickFolderBtn").addEventListener("click", () => { impFolderInput.value = ""; impFolderInput.click(); });
 
 impFilesInput.addEventListener("change", (e) => {
-  const list = Array.from(e.target.files || []).map((file) => ({ file, relParts: [] }));
-  addItemsToImportQueue(list);
+  addItemsToImportQueue(Array.from(e.target.files || []).map((file) => ({ file, relParts: [] })));
 });
 
 impFolderInput.addEventListener("change", (e) => {
@@ -1333,8 +1853,7 @@ impFolderInput.addEventListener("change", (e) => {
   }
   const list = files.map((file) => {
     const parts = (file.webkitRelativePath || "").split("/");
-    const relParts = parts.length > 2 ? parts.slice(1, -1) : [];
-    return { file, relParts };
+    return { file, relParts: parts.length > 2 ? parts.slice(1, -1) : [] };
   });
   addItemsToImportQueue(list);
 });
@@ -1344,7 +1863,6 @@ impFolderInput.addEventListener("change", (e) => {
 impDropzone.addEventListener("drop", async (e) => {
   const items = e.dataTransfer?.items;
   if (!items) return;
-
   const entries = [];
   for (const item of items) {
     const entry = item.webkitGetAsEntry?.();
@@ -1354,9 +1872,7 @@ impDropzone.addEventListener("drop", async (e) => {
 
   const skipSingleRoot = (entries.length === 1 && entries[0].isDirectory);
   const collected = [];
-  for (const entry of entries) {
-    await collectDroppedEntries(entry, [], collected, skipSingleRoot && entry.isDirectory);
-  }
+  for (const entry of entries) await collectDroppedEntries(entry, [], collected, skipSingleRoot && entry.isDirectory);
 
   if (skipSingleRoot && impBatchModeSelect.value === "single" && !document.getElementById("impTitle").value.trim()) {
     document.getElementById("impTitle").value = cleanTitle(entries[0].name);
@@ -1384,7 +1900,6 @@ function addItemsToImportQueue(items) {
     return ln !== "thumbs.db" && ln !== ".ds_store" && ln !== "desktop.ini";
   });
   if (!cleanItems.length) return;
-
   importQueue.push(...cleanItems);
   if (impBatchModeSelect.value === "single" && !document.getElementById("impTitle").value.trim()) {
     document.getElementById("impTitle").value = cleanTitle(cleanItems[0].file.name.replace(/\.[^/.]+$/, ""));
@@ -1397,12 +1912,12 @@ function renderImportQueue() {
   document.getElementById("impFileCount").textContent = importQueue.length;
   const el = document.getElementById("impFileList");
   const mode = impBatchModeSelect.value;
-  if (!importQueue.length) { el.innerHTML = `<div style="color: var(--text-muted); font-size: 0.82rem;">Nenhum arquivo selecionado ainda.</div>`; return; }
+  if (!importQueue.length) { el.innerHTML = `<div style="color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(t("impNoFilesYet"))}</div>`; return; }
 
   el.innerHTML = importQueue.map((item, idx) => {
     const showRel = (mode !== "fileBatch" && item.relParts.length > 0);
     const disp = showRel ? `${item.relParts.join("/")}/${item.file.name}` : item.file.name;
-    return `<div class="file-row"><div><div class="file-name">${escapeHtml(disp)}</div><div style="font-size: 0.72rem; color: var(--text-muted);">${formatBytes(item.file.size)}</div></div><button class="btn btn-sm" type="button" onclick="removeQueueFile(${idx})">Remover</button></div>`;
+    return `<div class="file-row"><div><div class="file-name">${escapeHtml(disp)}</div><div style="font-size: 0.72rem; color: var(--text-muted);">${formatBytes(item.file.size)}</div></div><button class="btn btn-sm" type="button" onclick="removeQueueFile(${idx})">${escapeHtml(t("btnRemove"))}</button></div>`;
   }).join("");
 }
 
@@ -1417,7 +1932,7 @@ document.getElementById("impCustomCoverInput").addEventListener("change", async 
     if (importCustomCoverPreview) URL.revokeObjectURL(importCustomCoverPreview);
     importCustomCoverBlob = blob;
     importCustomCoverPreview = URL.createObjectURL(blob);
-    document.getElementById("impCoverBox").innerHTML = `<img src="${importCustomCoverPreview}" alt="Capa" />`;
+    document.getElementById("impCoverBox").innerHTML = `<img src="${importCustomCoverPreview}" alt="Cover" />`;
   }
   e.target.value = "";
 });
@@ -1425,7 +1940,7 @@ document.getElementById("impClearCoverBtn").addEventListener("click", () => {
   if (importCustomCoverPreview) URL.revokeObjectURL(importCustomCoverPreview);
   importCustomCoverBlob = null;
   importCustomCoverPreview = "";
-  document.getElementById("impCoverBox").innerHTML = `<span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">Auto das imagens</span>`;
+  document.getElementById("impCoverBox").innerHTML = `<span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">${escapeHtml(t("impAutoImages"))}</span>`;
 });
 
 function buildFileBatchGroups(queue, catSeg, scaleTag) {
@@ -1457,8 +1972,7 @@ function buildFolderBatchGroups(queue, catSeg, scaleTag) {
       const targetFolder = resolveUniqueFolder(catSeg, folderName, reserved);
       groups.set(key, { targetFolder, title: cleanTitle(rawModelName) || folderName, items: [] });
     }
-    const subpath = hasSubfolder ? item.relParts.slice(1).join("/") : "";
-    groups.get(key).items.push({ file: item.file, subpath });
+    groups.get(key).items.push({ file: item.file, subpath: hasSubfolder ? item.relParts.slice(1).join("/") : "" });
   }
   return Array.from(groups.values());
 }
@@ -1466,8 +1980,7 @@ function buildFolderBatchGroups(queue, catSeg, scaleTag) {
 function getSingleTargetImportFolder(scaleTag) {
   const cat = sanitizeFolderSeg(getSelectOrNewValue("impCategorySelect", "impNewCategory", "Geral")) || "Geral";
   const rawTitle = document.getElementById("impTitle").value.trim() || "Novo-Papercraft";
-  const folderName = appendScaleToFolderName(rawTitle, scaleTag);
-  return resolveUniqueFolder(cat, folderName);
+  return resolveUniqueFolder(cat, appendScaleToFolderName(rawTitle, scaleTag));
 }
 
 function updateImportPathPreview() {
@@ -1480,66 +1993,52 @@ function updateImportPathPreview() {
 
   if (mode === "fileBatch" || mode === "folderBatch") {
     titleInput.disabled = true;
-    titleInput.placeholder = mode === "folderBatch"
-      ? "Automático: nome de cada subpasta"
-      : "Automático: nome de cada arquivo";
-
+    titleInput.placeholder = mode === "folderBatch" ? t("impTitlePhFolders") : t("impTitlePhFiles");
     if (importQueue.length > 0) {
-      const groups = mode === "folderBatch"
-        ? buildFolderBatchGroups(importQueue, cat, scaleTag)
-        : buildFileBatchGroups(importQueue, cat, scaleTag);
+      const groups = mode === "folderBatch" ? buildFolderBatchGroups(importQueue, cat, scaleTag) : buildFileBatchGroups(importQueue, cat, scaleTag);
       const examples = groups.slice(0, 2).map((g) => `${g.targetFolder}/`).join("  •  ");
-      preview.textContent = `${groups.length} modelo(s) em ${cat}/  →  ${examples}${groups.length > 2 ? " ..." : ""}`;
+      preview.textContent = `${groups.length} ${isEn() ? "model(s) in" : "modelo(s) em"} ${cat}/  →  ${examples}${groups.length > 2 ? " ..." : ""}`;
     } else {
-      preview.textContent = mode === "folderBatch"
-        ? `${cat}/<Nome de cada subpasta> (${scaleTag})/`
-        : `${cat}/<Nome de cada arquivo> (${scaleTag})/`;
+      const phName = mode === "folderBatch" ? (isEn() ? "<Subfolder name>" : "<Nome de cada subpasta>") : (isEn() ? "<File name>" : "<Nome de cada arquivo>");
+      preview.textContent = `${cat}/${phName} (${scaleTag})/`;
     }
   } else {
     titleInput.disabled = false;
-    titleInput.placeholder = "Ex: Capacete Homem de Ferro Mark 85";
+    titleInput.placeholder = t("impTitlePh");
     preview.textContent = `${getSingleTargetImportFolder(scaleTag)}/`;
   }
 }
 
-impBatchModeSelect.addEventListener("change", () => {
-  renderImportQueue();
-  updateImportPathPreview();
-});
+impBatchModeSelect.addEventListener("change", () => { renderImportQueue(); updateImportPathPreview(); });
 document.getElementById("impTitle").addEventListener("input", updateImportPathPreview);
 document.getElementById("impScale").addEventListener("input", updateImportPathPreview);
 document.getElementById("impCategorySelect").addEventListener("change", () => {
   toggleNewInput("impCategorySelect", "impNewCategory");
-  if (document.getElementById("impCategorySelect").value === "__new__") {
-    document.getElementById("impNewCategory").focus();
-  }
+  if (document.getElementById("impCategorySelect").value === "__new__") document.getElementById("impNewCategory").focus();
   updateImportPathPreview();
 });
 document.getElementById("impNewCategory").addEventListener("input", updateImportPathPreview);
-
 document.getElementById("impCollectionSelect").addEventListener("change", () => {
   toggleNewInput("impCollectionSelect", "impNewCollection");
-  if (document.getElementById("impCollectionSelect").value === "__new__") {
-    document.getElementById("impNewCollection").focus();
-  }
+  if (document.getElementById("impCollectionSelect").value === "__new__") document.getElementById("impNewCollection").focus();
 });
 
 document.getElementById("impSubmitBtn").addEventListener("click", async () => {
-  if (!serverOnline) return showToast("Abra pelo Abrir-PaperVault.bat para importar para a mídia.");
-  if (!importQueue.length) return showToast("Selecione pelo menos um arquivo ou pasta.");
+  if (!serverOnline) return showToast(isEn() ? "Launch via Abrir-PaperVault.bat to import." : "Abra pelo Abrir-PaperVault.bat para importar para a mídia.");
+  if (!importQueue.length) return showToast(isEn() ? "Select at least one file or folder." : "Selecione pelo menos um arquivo ou pasta.");
 
   const mode = impBatchModeSelect.value;
   const singleTitle = document.getElementById("impTitle").value.trim();
   if (mode === "single" && !singleTitle) {
     document.getElementById("impTitle").focus();
-    return showToast("Informe o título do modelo.");
+    return showToast(isEn() ? "Enter the model title." : "Informe o título do modelo.");
   }
 
   const scaleInput = document.getElementById("impScale");
   const formattedScale = formatScaleValue(scaleInput.value);
   if (!formattedScale || Number(parseScaleInput(formattedScale)) <= 0) {
     scaleInput.focus();
-    return showToast("Informe a escala do modelo (ex: 100, 87, 24).");
+    return showToast(isEn() ? "Enter the model scale (e.g. 100, 87, 24)." : "Informe a escala do modelo (ex: 100, 87, 24).");
   }
 
   const chosenCategory = getSelectOrNewValue("impCategorySelect", "impNewCategory", "Geral");
@@ -1564,17 +2063,9 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
   };
 
   let batches;
-  if (mode === "folderBatch") {
-    batches = buildFolderBatchGroups(importQueue, catSeg, scaleTag);
-  } else if (mode === "fileBatch") {
-    batches = buildFileBatchGroups(importQueue, catSeg, scaleTag);
-  } else {
-    batches = [{
-      targetFolder: getSingleTargetImportFolder(scaleTag),
-      title: singleTitle,
-      items: importQueue.map((it) => ({ file: it.file, subpath: it.relParts.join("/") }))
-    }];
-  }
+  if (mode === "folderBatch") batches = buildFolderBatchGroups(importQueue, catSeg, scaleTag);
+  else if (mode === "fileBatch") batches = buildFileBatchGroups(importQueue, catSeg, scaleTag);
+  else batches = [{ targetFolder: getSingleTargetImportFolder(scaleTag), title: singleTitle, items: importQueue.map((it) => ({ file: it.file, subpath: it.relParts.join("/") })) }];
 
   const existingByNorm = new Map();
   for (const p of projects) {
@@ -1589,29 +2080,28 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
     const key = normalizeModelName(batch.title);
     if (!key) continue;
     const matches = existingByNorm.get(key);
-    if (matches && matches.length) {
-      nameConflicts.push({ importTitle: batch.title, matches });
-    }
+    if (matches && matches.length) nameConflicts.push({ importTitle: batch.title, matches });
   }
 
   if (nameConflicts.length > 0) {
     const previewLines = nameConflicts.slice(0, 6).map((c) => {
-      const mInfo = c.matches.slice(0, 2).map((m) =>
-        `${m.category || "Geral"}${m.scale ? ` • ${m.scale}` : ""}`
-      ).join(", ");
+      const mInfo = c.matches.slice(0, 2).map((m) => `${m.category || "Geral"}${m.scale ? ` • ${m.scale}` : ""}`).join(", ");
       const extra = c.matches.length > 2 ? ` (+${c.matches.length - 2})` : "";
-      return `• ${c.importTitle} (já existe em: ${mInfo}${extra})`;
+      return isEn()
+        ? `• ${c.importTitle} (already in: ${mInfo}${extra})`
+        : `• ${c.importTitle} (já existe em: ${mInfo}${extra})`;
     });
     if (nameConflicts.length > 6) {
-      previewLines.push(`... e mais ${nameConflicts.length - 6} modelo(s).`);
+      previewLines.push(isEn() ? `... and ${nameConflicts.length - 6} more.` : `... e mais ${nameConflicts.length - 6} modelo(s).`);
     }
-    const confirmMsg = `Atenção: já existe(m) modelo(s) com o mesmo nome no catálogo:\n\n${previewLines.join("\n")}\n\nDeseja importar mesmo assim?`;
+    const confirmMsg = isEn()
+      ? `Warning: model(s) with the same name already exist in catalog:\n\n${previewLines.join("\n")}\n\nImport anyway?`
+      : `Atenção: já existe(m) modelo(s) com o mesmo nome no catálogo:\n\n${previewLines.join("\n")}\n\nDeseja importar mesmo assim?`;
     if (!confirm(confirmMsg)) return;
   }
 
   const totalFiles = importQueue.length;
   let uploadedSoFar = 0;
-
   const btn = document.getElementById("impSubmitBtn");
   const progWrap = document.getElementById("impProgressWrap");
   const progText = document.getElementById("impProgressText");
@@ -1622,11 +2112,12 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
 
   try {
     const nowIso = new Date().toISOString();
+    const touchedFolders = [];
 
     for (const batch of batches) {
       for (const item of batch.items) {
         const pct = Math.round((uploadedSoFar / totalFiles) * 85);
-        const msg = `Enviando ${uploadedSoFar + 1} de ${totalFiles}: ${item.file.name}`;
+        const msg = isEn() ? `Uploading ${uploadedSoFar + 1} of ${totalFiles}: ${item.file.name}` : `Enviando ${uploadedSoFar + 1} de ${totalFiles}: ${item.file.name}`;
         progText.textContent = msg;
         progFill.style.width = `${pct}%`;
         setGlobalLoader(msg, pct);
@@ -1634,48 +2125,50 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
         const url = `/api/upload?folder=${encodeURIComponent(batch.targetFolder)}&subpath=${encodeURIComponent(item.subpath || "")}&filename=${encodeURIComponent(item.file.name)}&extractZip=${extractZip}&removeZip=${removeZip}`;
         const res = await fetch(url, { method: "POST", body: item.file });
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || "Falha no envio");
+        if (!res.ok || !data.ok) throw new Error(data.error || "Upload error");
         uploadedSoFar++;
       }
 
       let customCoverUrl = "";
-      if (importCustomCoverBlob) {
-        customCoverUrl = await uploadCoverWebp(batch.targetFolder, importCustomCoverBlob);
-      }
+      if (importCustomCoverBlob) customCoverUrl = await uploadCoverWebp(batch.targetFolder, importCustomCoverBlob);
 
-      const newEntry = {
+      const newEntry = withSearchIndex({
         id: batch.targetFolder,
         title: batch.title,
         folderPath: batch.targetFolder,
         ...sharedMeta,
         cover: customCoverUrl,
+        stats: { files: batch.items.length, size: 0, pdo: 0, pdf: 0, img: 0, zip: 0, other: 0 },
         createdAt: nowIso,
         updatedAt: nowIso
-      };
+      });
 
       const idx = projects.findIndex((p) => p.id === batch.targetFolder);
       if (idx !== -1) projects[idx] = { ...projects[idx], ...newEntry };
       else projects.push(newEntry);
+
+      touchedFolders.push(batch.targetFolder);
     }
 
     progFill.style.width = "100%";
-    progText.textContent = "Atualizando catalogo.json...";
-    setGlobalLoader("Atualizando catalogo.json na mídia...", 92);
+    const idxMsg = isEn() ? "Indexing imported folder(s)..." : "Indexando pasta(s) importada(s)...";
+    progText.textContent = idxMsg;
+    setGlobalLoader(idxMsg, 90);
 
-    await saveCatalogToDisk(false);
     document.getElementById("impNewCategory").value = "";
-    document.getElementById("impCategorySelect").value = chosenCategory;
     document.getElementById("impNewCollection").value = "";
-    await syncFromServer(false);
+    await syncSpecificFolders(touchedFolders);
+    document.getElementById("impCategorySelect").value = chosenCategory;
     document.getElementById("impCollectionSelect").value = chosenCollection;
     toggleNewInput("impCollectionSelect", "impNewCollection");
+    hideGlobalLoader(true);
 
     importQueue = [];
     if (importCustomCoverPreview) URL.revokeObjectURL(importCustomCoverPreview);
     importCustomCoverBlob = null;
     importCustomCoverPreview = "";
     renderImportQueue();
-    document.getElementById("impCoverBox").innerHTML = `<span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">Auto das imagens</span>`;
+    document.getElementById("impCoverBox").innerHTML = `<span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">${escapeHtml(t("impAutoImages"))}</span>`;
     document.getElementById("impTitle").value = "";
     document.getElementById("impScale").value = "";
     document.getElementById("impPages").value = "";
@@ -1685,14 +2178,14 @@ document.getElementById("impSubmitBtn").addEventListener("click", async () => {
     updateImportPathPreview();
 
     showToast(
-      batches.length > 1
-        ? `${batches.length} modelos importados em "${chosenCategory}" (${formattedScale})!`
-        : `"${batches[0].title}" (${formattedScale}) importado e catalogado!`
+      isEn()
+        ? (batches.length > 1 ? `${batches.length} models imported into "${chosenCategory}" (${formattedScale})!` : `"${batches[0].title}" (${formattedScale}) imported!`)
+        : (batches.length > 1 ? `${batches.length} modelos importados em "${chosenCategory}" (${formattedScale})!` : `"${batches[0].title}" (${formattedScale}) importado e catalogado!`)
     );
     switchView("catalog");
   } catch (err) {
     hideGlobalLoader(false);
-    showToast("Erro ao importar: " + err.message);
+    showToast((isEn() ? "Import error: " : "Erro ao importar: ") + err.message);
   } finally {
     btn.disabled = false;
     progWrap.classList.remove("show");
@@ -1708,12 +2201,10 @@ const removePanel = document.getElementById("removePanel");
 const askRemoveBtn = document.getElementById("askRemoveBtn");
 
 function revokeDraftPreview() {
-  if (draftCoverUrl && draftCoverUrl.startsWith("blob:")) {
-    URL.revokeObjectURL(draftCoverUrl);
-  }
+  if (draftCoverUrl && draftCoverUrl.startsWith("blob:")) URL.revokeObjectURL(draftCoverUrl);
 }
 
-function openProjectModal(projectId) {
+async function openProjectModal(projectId) {
   const proj = projects.find((p) => p.id === projectId);
   if (!proj) return;
 
@@ -1730,7 +2221,7 @@ function openProjectModal(projectId) {
   document.getElementById("modalAddFilesLabel").style.display = canModifyFiles ? "inline-flex" : "none";
 
   document.getElementById("modalHeading").textContent = proj.title;
-  document.getElementById("modalPath").textContent = `Pasta: ${proj.folderPath}`;
+  document.getElementById("modalPath").textContent = `${isEn() ? "Folder" : "Pasta"}: ${proj.folderPath}`;
   document.getElementById("editTitle").value = proj.title || "";
   document.getElementById("editCategory").value = proj.category || "Geral";
   document.getElementById("editCollectionSelect").value = proj.collection || "";
@@ -1749,16 +2240,33 @@ function openProjectModal(projectId) {
   document.getElementById("editMoveFolder").checked = false;
   updateMoveFolderVisibility();
 
-  renderModalCover(draftCoverUrl);
-  renderModalFiles(proj);
+  renderModalCover("...");
+  if (draftCoverUrl) {
+    resolveCachedCover(draftCoverUrl).then((resolved) => {
+      if (editingProjectId === projectId) renderModalCover(resolved || draftCoverUrl);
+    });
+  } else {
+    renderModalCover("");
+  }
+
   projectModal.classList.add("open");
+
+  if (serverOnline && !projectFilesMap.has(proj.id) && !proj.missingOnDisk && proj.id !== "__root__") {
+    document.getElementById("modalFilesHint").textContent = t("loadingText");
+    document.getElementById("modalFileList").innerHTML = `<div style="color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(t("loadingText"))}</div>`;
+    await syncSpecificFolders([proj.id]);
+    if (editingProjectId === projectId) {
+      const updatedProj = projects.find((p) => p.id === projectId);
+      if (updatedProj) renderModalFiles(updatedProj);
+    }
+  } else {
+    renderModalFiles(proj);
+  }
 }
 
 document.getElementById("editCollectionSelect").addEventListener("change", () => {
   toggleNewInput("editCollectionSelect", "editNewCollection");
-  if (document.getElementById("editCollectionSelect").value === "__new__") {
-    document.getElementById("editNewCollection").focus();
-  }
+  if (document.getElementById("editCollectionSelect").value === "__new__") document.getElementById("editNewCollection").focus();
 });
 
 function updateMoveFolderVisibility() {
@@ -1779,16 +2287,16 @@ document.getElementById("modalOpenExplorerBtn").addEventListener("click", () => 
 });
 
 function renderModalCover(src) {
-  document.getElementById("modalCoverBox").innerHTML = src
-    ? `<img src="${src}" alt="Capa" />`
-    : `<span style="color: var(--text-muted); font-size: 0.82rem;">Sem capa</span>`;
+  const box = document.getElementById("modalCoverBox");
+  if (src === "...") { box.innerHTML = `<span style="color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(t("loadingText"))}</span>`; return; }
+  box.innerHTML = src ? `<img src="${src}" alt="Cover" />` : `<span style="color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(t("noCoverLabel"))}</span>`;
 }
 
 function renderModalFiles(proj) {
   const files = projectFilesMap.get(proj.id) || [];
-  document.getElementById("modalFilesHint").textContent = `${files.length} arquivo(s) na mídia`;
+  document.getElementById("modalFilesHint").textContent = `${files.length} ${t("filesShort")}`;
   const listEl = document.getElementById("modalFileList");
-  if (!files.length) { listEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.82rem;">Nenhum arquivo encontrado.</div>`; return; }
+  if (!files.length) { listEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(t("noData"))}</div>`; return; }
 
   listEl.innerHTML = files.map((f, idx) => {
     const canPreview = serverOnline && (f.cat === "img" || f.ext === "pdf");
@@ -1798,11 +2306,11 @@ function renderModalFiles(proj) {
       <div class="file-row">
         <div><div class="file-name">${escapeHtml(f.name)}</div><div style="font-size: 0.72rem; color: var(--text-muted);">${escapeHtml(f.relPath)} • ${formatBytes(f.size)}</div></div>
         <div class="file-actions">
-          ${canPreview ? `<button class="btn btn-sm" type="button" data-f-act="open" data-f-idx="${idx}">${f.ext === "pdf" ? "Abrir PDF" : "Ver"}</button>` : ""}
-          ${canCover ? `<button class="btn btn-sm" type="button" data-f-act="cover" data-f-idx="${idx}">Capa</button>` : ""}
-          ${canExtract ? `<button class="btn btn-amber btn-sm" type="button" data-f-act="extract" data-f-idx="${idx}">Extrair .zip</button>` : ""}
-          <button class="btn btn-sm" type="button" data-f-act="copy" data-f-idx="${idx}">Copiar</button>
-          ${serverOnline ? `<button class="btn btn-danger btn-sm" type="button" data-f-act="delete" data-f-idx="${idx}">Excluir</button>` : ""}
+          ${canPreview ? `<button class="btn btn-sm" type="button" data-f-act="open" data-f-idx="${idx}">${escapeHtml(f.ext === "pdf" ? t("btnOpenPdf") : t("btnView"))}</button>` : ""}
+          ${canCover ? `<button class="btn btn-sm" type="button" data-f-act="cover" data-f-idx="${idx}">${escapeHtml(t("btnCover"))}</button>` : ""}
+          ${canExtract ? `<button class="btn btn-amber btn-sm" type="button" data-f-act="extract" data-f-idx="${idx}">${escapeHtml(t("btnExtractZip"))}</button>` : ""}
+          <button class="btn btn-sm" type="button" data-f-act="copy" data-f-idx="${idx}">${escapeHtml(t("btnCopy"))}</button>
+          ${serverOnline ? `<button class="btn btn-danger btn-sm" type="button" data-f-act="delete" data-f-idx="${idx}">${escapeHtml(t("btnDelete"))}</button>` : ""}
         </div>
       </div>`;
   }).join("");
@@ -1815,37 +2323,40 @@ document.getElementById("modalAddFilesInput").addEventListener("change", async (
 
   const proj = projects.find((p) => p.id === editingProjectId);
   if (!proj || !serverOnline || proj.missingOnDisk || proj.id === "__root__") {
-    return showToast("Não é possível adicionar arquivos diretamente neste item.");
+    return showToast(isEn() ? "Cannot add files directly to this item." : "Não é possível adicionar arquivos diretamente neste item.");
   }
 
   const hasZip = files.some((f) => f.name.toLowerCase().endsWith(".zip"));
-  const extractZip = hasZip && confirm("Há arquivo(s) .zip selecionado(s). Deseja extrair automaticamente dentro da pasta?") ? "1" : "0";
+  const extractZip = hasZip && confirm(isEn() ? ".zip file(s) selected. Extract automatically inside folder?" : "Há arquivo(s) .zip selecionado(s). Deseja extrair automaticamente dentro da pasta?") ? "1" : "0";
 
   try {
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       const pct = Math.round((i / files.length) * 85);
-      setGlobalLoader(`Adicionando arquivo ${i + 1} de ${files.length}: ${f.name}`, pct);
+      setGlobalLoader(isEn() ? `Adding file ${i + 1} of ${files.length}: ${f.name}` : `Adicionando arquivo ${i + 1} de ${files.length}: ${f.name}`, pct);
 
       const url = `/api/upload?folder=${encodeURIComponent(proj.id)}&filename=${encodeURIComponent(f.name)}&extractZip=${extractZip}&removeZip=0`;
       const res = await fetch(url, { method: "POST", body: f });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || "Falha ao enviar arquivo");
+      if (!res.ok || !data.ok) throw new Error(data.error || "Upload failed");
     }
 
-    await syncFromServer(false);
+    setGlobalLoader(isEn() ? "Updating folder files..." : "Atualizando arquivos da pasta...", 90);
+    await syncSpecificFolders([proj.id]);
+    hideGlobalLoader(true);
+
     const refreshedProj = projects.find((p) => p.id === editingProjectId);
     if (refreshedProj) {
       renderModalFiles(refreshedProj);
       if (refreshedProj.cover && !draftCoverUrl && !draftCoverBlob) {
         draftCoverUrl = refreshedProj.cover;
-        renderModalCover(draftCoverUrl);
+        resolveCachedCover(draftCoverUrl).then((resolved) => renderModalCover(resolved || draftCoverUrl));
       }
     }
-    showToast(`${files.length} arquivo(s) adicionado(s) ao modelo!`);
+    showToast(isEn() ? `${files.length} file(s) added!` : `${files.length} arquivo(s) adicionado(s) ao modelo!`);
   } catch (err) {
     hideGlobalLoader(false);
-    showToast("Erro ao adicionar arquivos: " + err.message);
+    showToast((isEn() ? "Error adding files: " : "Erro ao adicionar arquivos: ") + err.message);
   }
 });
 
@@ -1857,7 +2368,7 @@ document.getElementById("modalFileList").addEventListener("click", async (e) => 
 
   const act = btn.dataset.fAct;
   if (act === "copy") {
-    navigator.clipboard?.writeText(f.relPath).then(() => showToast("Caminho copiado!"));
+    navigator.clipboard?.writeText(f.relPath).then(() => showToast(isEn() ? "Path copied!" : "Caminho copiado!"));
   } else if (act === "open") {
     if (f.ext === "pdf") window.open(f.url, "_blank");
     else { document.getElementById("lightboxImg").src = f.url; document.getElementById("lightbox").classList.add("open"); }
@@ -1869,15 +2380,14 @@ document.getElementById("modalFileList").addEventListener("click", async (e) => 
       draftCoverRemoved = false;
       draftCoverUrl = URL.createObjectURL(blob);
       renderModalCover(draftCoverUrl);
-      showToast("Capa selecionada! Clique em Salvar Alterações.");
+      showToast(isEn() ? "Cover selected! Click Save Changes." : "Capa selecionada! Clique em Salvar Alterações.");
     }
   } else if (act === "extract") {
-    const okExtract = confirm(`Extrair "${f.name}" nesta pasta?`);
-    if (!okExtract) return;
-    const delAfter = confirm(`Deseja apagar o arquivo "${f.name}" depois da extração?`);
+    if (!confirm(isEn() ? `Extract "${f.name}" into this folder?` : `Extrair "${f.name}" nesta pasta?`)) return;
+    const delAfter = confirm(isEn() ? `Delete "${f.name}" after extraction?` : `Deseja apagar o arquivo "${f.name}" depois da extração?`);
     btn.disabled = true;
-    btn.textContent = "Extraindo...";
-    setGlobalLoader(`Extraindo "${f.name}"...`, 35, 85);
+    btn.textContent = isEn() ? "Extracting..." : "Extraindo...";
+    setGlobalLoader(isEn() ? `Extracting "${f.name}"...` : `Extraindo "${f.name}"...`, 35, 85);
     try {
       const res = await fetch("/api/extract-zip", {
         method: "POST",
@@ -1885,28 +2395,31 @@ document.getElementById("modalFileList").addEventListener("click", async (e) => 
         body: JSON.stringify({ relPath: f.relPath, removeZip: delAfter })
       });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || "Erro ao extrair");
-      await syncFromServer(false);
+      if (!res.ok || !data.ok) throw new Error(data.error || "Extract error");
+
+      await syncSpecificFolders([editingProjectId]);
+      hideGlobalLoader(true);
+
       const refreshedProj = projects.find((p) => p.id === editingProjectId);
       if (refreshedProj) {
         renderModalFiles(refreshedProj);
         if (refreshedProj.cover && !draftCoverUrl && !draftCoverBlob) {
           draftCoverUrl = refreshedProj.cover;
-          renderModalCover(draftCoverUrl);
+          resolveCachedCover(draftCoverUrl).then((resolved) => renderModalCover(resolved || draftCoverUrl));
         }
       }
-      showToast("Arquivo .zip extraído com sucesso!");
+      showToast(isEn() ? ".zip extracted successfully!" : "Arquivo .zip extraído com sucesso!");
     } catch (err) {
       hideGlobalLoader(false);
-      showToast("Erro: " + err.message);
+      showToast((isEn() ? "Error: " : "Erro: ") + err.message);
       btn.disabled = false;
-      btn.textContent = "Extrair .zip";
+      btn.textContent = t("btnExtractZip");
     }
   } else if (act === "delete") {
-    if (!confirm(`Excluir permanentemente o arquivo "${f.name}" desta pasta?`)) return;
+    if (!confirm(isEn() ? `Permanently delete "${f.name}" from this folder?` : `Excluir permanentemente o arquivo "${f.name}" desta pasta?`)) return;
     btn.disabled = true;
-    btn.textContent = "Excluindo...";
-    setGlobalLoader(`Excluindo "${f.name}"...`, 35, 85);
+    btn.textContent = isEn() ? "Deleting..." : "Excluindo...";
+    setGlobalLoader(isEn() ? `Deleting "${f.name}"...` : `Excluindo "${f.name}"...`, 35, 85);
     try {
       const res = await fetch("/api/delete-files", {
         method: "POST",
@@ -1914,23 +2427,25 @@ document.getElementById("modalFileList").addEventListener("click", async (e) => 
         body: JSON.stringify({ relPaths: [f.relPath] })
       });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || "Erro ao excluir arquivo");
+      if (!res.ok || !data.ok) throw new Error(data.error || "Delete error");
 
       const currentEditingId = editingProjectId;
-      await syncFromServer(false);
+      await syncSpecificFolders([currentEditingId]);
+      hideGlobalLoader(true);
+
       const refreshedProj = projects.find((p) => p.id === currentEditingId);
       if (refreshedProj && !refreshedProj.missingOnDisk) {
         renderModalFiles(refreshedProj);
-        showToast(`Arquivo "${f.name}" excluído.`);
+        showToast(isEn() ? `File "${f.name}" deleted.` : `Arquivo "${f.name}" excluído.`);
       } else {
         closeProjectModal();
-        showToast(`Arquivo "${f.name}" excluído (pasta ficou sem arquivos).`);
+        showToast(isEn() ? `File "${f.name}" deleted (folder is now empty).` : `Arquivo "${f.name}" excluído (pasta ficou sem arquivos).`);
       }
     } catch (err) {
       hideGlobalLoader(false);
-      showToast("Erro: " + err.message);
+      showToast((isEn() ? "Error: " : "Erro: ") + err.message);
       btn.disabled = false;
-      btn.textContent = "Excluir";
+      btn.textContent = t("btnDelete");
     }
   }
 });
@@ -1980,7 +2495,7 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
       const targetId = `${catSeg}/${folderLeaf}`;
 
       if (targetId !== proj.id) {
-        setGlobalLoader("Movendo pasta na mídia...", 30, 65);
+        setGlobalLoader(isEn() ? "Moving folder on drive..." : "Movendo pasta na mídia...", 30, 65);
         const moveRes = await fetch("/api/move-folder", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1989,11 +2504,12 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
         const moveData = await moveRes.json();
         if (!moveRes.ok || !moveData.ok) {
           hideGlobalLoader(false);
-          showToast("Erro ao mover pasta: " + (moveData.error || "falha"));
+          showToast((isEn() ? "Error moving folder: " : "Erro ao mover pasta: ") + (moveData.error || "failed"));
           return;
         }
         updatedId = targetId;
         updatedPath = targetId;
+        projectFilesMap.delete(proj.id);
         if (finalCover.startsWith("/files/")) {
           finalCover = `/files/${encodeRelPath(updatedId + "/_capa.webp")}?v=${Date.now()}`;
         }
@@ -2001,10 +2517,9 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
     }
 
     if (draftCoverBlob) {
-      setGlobalLoader("Salvando capa WebP...", 65);
-      if (updatedId === "__root__") {
-        finalCover = await blobToDataUrl(draftCoverBlob);
-      } else {
+      setGlobalLoader(isEn() ? "Saving WebP cover..." : "Salvando capa WebP...", 65);
+      if (updatedId === "__root__") finalCover = await blobToDataUrl(draftCoverBlob);
+      else {
         const savedUrl = await uploadCoverWebp(updatedId, draftCoverBlob);
         if (savedUrl) finalCover = savedUrl;
       }
@@ -2013,8 +2528,8 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
       finalCover = "";
     }
 
-    setGlobalLoader("Salvando catalogo.json...", 85, 95);
-    projects[idx] = {
+    setGlobalLoader(isEn() ? "Saving catalogo.json..." : "Salvando catalogo.json...", 85, 95);
+    projects[idx] = withSearchIndex({
       ...proj,
       id: updatedId,
       folderPath: updatedPath,
@@ -2031,52 +2546,47 @@ document.getElementById("saveProjectBtn").addEventListener("click", async () => 
       notes: document.getElementById("editNotes").value.trim(),
       cover: finalCover,
       updatedAt: new Date().toISOString()
-    };
+    });
 
     await saveCatalogToDisk(true);
-    if (wantMove) await syncFromServer(false);
-    else {
-      refreshAllUI();
-      hideGlobalLoader(true);
-    }
+    if (wantMove) await syncSpecificFolders([updatedId]);
+    else refreshAllUI();
+    hideGlobalLoader(true);
     closeProjectModal();
   } catch (err) {
     hideGlobalLoader(false);
-    showToast("Erro ao salvar: " + err.message);
+    showToast((isEn() ? "Error saving: " : "Erro ao salvar: ") + err.message);
   } finally {
     saveBtn.disabled = false;
   }
 });
 
 // Remove / Ignore / Delete on Disk
-askRemoveBtn.addEventListener("click", () => {
-  askRemoveBtn.style.display = "none";
-  removePanel.classList.add("show");
-});
-document.getElementById("cancelRemoveBtn").addEventListener("click", () => {
-  removePanel.classList.remove("show");
-  askRemoveBtn.style.display = "inline-flex";
-});
+askRemoveBtn.addEventListener("click", () => { askRemoveBtn.style.display = "none"; removePanel.classList.add("show"); });
+document.getElementById("cancelRemoveBtn").addEventListener("click", () => { removePanel.classList.remove("show"); askRemoveBtn.style.display = "inline-flex"; });
 
 document.getElementById("ignoreProjectBtn").addEventListener("click", async () => {
   if (!editingProjectId) return;
   if (!ignoredIds.includes(editingProjectId)) ignoredIds.push(editingProjectId);
   projects = projects.filter((p) => p.id !== editingProjectId);
-  setGlobalLoader("Salvando catalogo.json...", 60, 90);
+  setGlobalLoader(isEn() ? "Saving catalogo.json..." : "Salvando catalogo.json...", 60, 90);
   await saveCatalogToDisk(false);
   hideGlobalLoader(true);
   closeProjectModal();
   refreshAllUI();
-  showToast("Pasta ocultada do catálogo (arquivos mantidos).");
+  showToast(isEn() ? "Folder hidden from catalog (files kept)." : "Pasta ocultada do catálogo (arquivos mantidos).");
 });
 
 document.getElementById("deleteDiskFolderBtn").addEventListener("click", async () => {
   const proj = projects.find((p) => p.id === editingProjectId);
   if (!proj) return;
-  if (proj.id === "__root__") return showToast("Arquivos soltos na raiz não podem ser apagados em bloco.");
-  if (!confirm(`ATENÇÃO: Isso vai APAGAR PERMANENTEMENTE a pasta "${proj.folderPath}" e todos os arquivos dela.\n\nDeseja continuar?`)) return;
+  if (proj.id === "__root__") return showToast(isEn() ? "Loose root files cannot be batch deleted." : "Arquivos soltos na raiz não podem ser apagados em bloco.");
+  const msg = isEn()
+    ? `WARNING: This will PERMANENTLY DELETE folder "${proj.folderPath}" and all its files.\n\nContinue?`
+    : `ATENÇÃO: Isso vai APAGAR PERMANENTEMENTE a pasta "${proj.folderPath}" e todos os arquivos dela.\n\nDeseja continuar?`;
+  if (!confirm(msg)) return;
 
-  setGlobalLoader(`Apagando "${proj.folderPath}"...`, 35, 80);
+  setGlobalLoader(isEn() ? `Deleting "${proj.folderPath}"...` : `Apagando "${proj.folderPath}"...`, 35, 80);
   try {
     if (!proj.missingOnDisk && serverOnline) {
       const res = await fetch("/api/delete-folder", {
@@ -2085,20 +2595,23 @@ document.getElementById("deleteDiskFolderBtn").addEventListener("click", async (
         body: JSON.stringify({ folder: proj.id })
       });
       const data = await res.json();
-      if (!res.ok || !data.ok) {
-        hideGlobalLoader(false);
-        return showToast("Erro ao apagar pasta: " + (data.error || ""));
-      }
+      if (!res.ok || !data.ok) { hideGlobalLoader(false); return showToast((isEn() ? "Error deleting folder: " : "Erro ao apagar pasta: ") + (data.error || "")); }
     }
 
+    projectFilesMap.delete(editingProjectId);
     projects = projects.filter((p) => p.id !== editingProjectId);
+    dashboardSummary = fullScanDone
+      ? buildSummaryFromFileMap(currentRootName, new Date().toISOString())
+      : buildQuickSummaryFromProjects(currentRootName, projects, new Date().toISOString());
+
     await saveCatalogToDisk(false);
-    await syncFromServer(false);
+    refreshAllUI();
+    hideGlobalLoader(true);
     closeProjectModal();
-    showToast("Pasta apagada e removida do catálogo.");
+    showToast(isEn() ? "Folder deleted and removed from catalog." : "Pasta apagada e removida do catálogo.");
   } catch (err) {
     hideGlobalLoader(false);
-    showToast("Erro: " + err.message);
+    showToast((isEn() ? "Error: " : "Erro: ") + err.message);
   }
 });
 
@@ -2137,4 +2650,4 @@ function showToast(msg) {
 }
 
 updateImportPathPreview();
-syncFromServer(false);
+bootFast();

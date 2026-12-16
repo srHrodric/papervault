@@ -17,11 +17,11 @@
       </div>
       <div>
         <div class="brand-title">PaperVault</div>
-        <div class="brand-sub">Catálogo & Importador HD</div>
+        <div class="brand-sub" data-i18n="brandSub">Catálogo & Importador HD</div>
       </div>
     </div>
 
-    <div class="nav-label">Módulos</div>
+    <div class="nav-label" data-i18n="navModules">Módulos</div>
     <nav class="nav">
       <button class="nav-item active" type="button" data-view="dashboard">
         <span class="nav-item-left">
@@ -29,7 +29,7 @@
             <rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/>
             <rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>
           </svg>
-          Dashboard
+          <span data-i18n="navDashboard">Dashboard</span>
         </span>
       </button>
 
@@ -39,7 +39,7 @@
             <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
             <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
           </svg>
-          Catálogo
+          <span data-i18n="navCatalog">Catálogo</span>
         </span>
         <span class="nav-badge" id="navCatalogCount">0</span>
       </button>
@@ -50,9 +50,20 @@
             <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
             <line x1="7" y1="7" x2="7.01" y2="7"/>
           </svg>
-          Coleções
+          <span data-i18n="navCollections">Coleções</span>
         </span>
         <span class="nav-badge" id="navCollectionsCount">0</span>
+      </button>
+
+      <button class="nav-item" type="button" data-view="download">
+        <span class="nav-item-left">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span data-i18n="navDownload">Descarregar</span>
+        </span>
       </button>
 
       <button class="nav-item" type="button" data-view="importer">
@@ -61,7 +72,7 @@
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
-          Importador
+          <span data-i18n="navImporter">Importador</span>
         </span>
       </button>
     </nav>
@@ -70,11 +81,11 @@
       <div class="hd-status">
         <div class="hd-status-header">
           <span class="dot" id="statusDot"></span>
-          <span id="statusText">Conectando...</span>
+          <span id="statusText" data-i18n="statusConnecting">Conectando...</span>
         </div>
-        <div class="hd-folder-name" id="statusFolder">Verificando servidor local</div>
+        <div class="hd-folder-name" id="statusFolder" data-i18n="statusChecking">Verificando servidor local</div>
       </div>
-      <button class="btn btn-sm" type="button" id="shutdownBtn" style="justify-content: center;">
+      <button class="btn btn-sm" type="button" id="shutdownBtn" style="justify-content: center;" data-i18n="btnShutdown">
         Desligar Servidor
       </button>
     </div>
@@ -83,12 +94,14 @@
   <main class="main">
     <header class="topbar">
       <div>
-        <h1 class="page-title" id="pageTitle">Dashboard da Coleção</h1>
-        <p class="page-desc" id="scanTimestamp">Sincronizado automaticamente com o seu HD</p>
+        <h1 class="page-title" id="pageTitle" data-i18n="titleDashboard">Dashboard da Coleção</h1>
+        <p class="page-desc" id="scanTimestamp" data-i18n="scanDefaultDesc">Sincronizado automaticamente com o seu HD</p>
       </div>
 
       <div class="actions">
-        <button class="btn btn-icon" type="button" id="themeToggle" title="Alternar tema claro/escuro">
+        <button class="btn" type="button" id="langToggle" style="min-width: 54px; justify-content: center;">EN</button>
+
+        <button class="btn btn-icon" type="button" id="themeToggle" data-i18n-title="toggleThemeTitle" title="Alternar tema claro/escuro">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="5"/>
             <line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
@@ -98,7 +111,7 @@
           </svg>
         </button>
 
-        <button class="btn" type="button" id="openRootExplorerBtn">
+        <button class="btn" type="button" id="openRootExplorerBtn" data-i18n="btnOpenRoot">
           Abrir Pasta Raiz
         </button>
 
@@ -107,7 +120,7 @@
             <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
             <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
           </svg>
-          Reescanear HD
+          <span data-i18n="btnRescan">Reescanear HD</span>
         </button>
       </div>
     </header>
@@ -115,7 +128,7 @@
     <!-- Global Progress / Loadbar -->
     <div class="progress-bar-wrap" id="globalLoader" style="margin-top: 0; margin-bottom: 18px;">
       <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <span style="font-size: 0.84rem; font-weight: 600;" id="globalLoaderText">Carregando...</span>
+        <span style="font-size: 0.84rem; font-weight: 600;" id="globalLoaderText" data-i18n="loadingText">Carregando...</span>
         <span style="font-size: 0.78rem; color: var(--text-muted); font-weight: 600;" id="globalLoaderPct">0%</span>
       </div>
       <div class="ext-bar-bg">
@@ -124,22 +137,22 @@
     </div>
 
     <div class="banner" id="offlineBanner">
-      <span>Servidor local desconectado. Para salvar no HD, abrir pastas no Explorer e usar o Importador, inicie pelo <strong>Abrir-PaperVault.bat</strong>.</span>
+      <span data-i18n-html="offlineBannerHtml">Servidor local desconectado. Para salvar no HD, abrir pastas no Explorer e usar o Importador, inicie pelo <strong>Abrir-PaperVault.bat</strong>.</span>
     </div>
 
     <!-- VIEW 1: DASHBOARD -->
     <section class="view-section active" id="viewDashboard">
       <div id="dashboardEmpty" class="card" style="display: none; text-align: center; padding: 48px;">
-        <h2 style="margin-bottom: 8px;">Sua pasta ainda está vazia</h2>
-        <p style="color: var(--text-muted); margin-bottom: 18px;">Use a aba <strong>Importador</strong> para trazer seus primeiros papercrafts ou cole suas pastas no HD e clique em Reescanear.</p>
-        <button class="btn btn-primary" type="button" onclick="switchView('importer')">Ir para o Importador</button>
+        <h2 style="margin-bottom: 8px;" data-i18n="dashEmptyTitle">Sua pasta ainda está vazia</h2>
+        <p style="color: var(--text-muted); margin-bottom: 18px;" data-i18n-html="dashEmptyDescHtml">Use a aba <strong>Importador</strong> para trazer seus primeiros papercrafts ou cole suas pastas no HD e clique em Reescanear.</p>
+        <button class="btn btn-primary" type="button" onclick="switchView('importer')" data-i18n="dashEmptyBtn">Ir para o Importador</button>
       </div>
 
       <div id="dashboardContent" style="display: none;">
         <div class="kpi-grid">
           <div class="card">
             <div class="kpi-top">
-              <span class="kpi-label">Modelos no Catálogo</span>
+              <span class="kpi-label" data-i18n="kpiCatalog">Modelos no Catálogo</span>
               <div class="kpi-icon" style="background: var(--accent-soft); color: var(--accent);">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
@@ -153,7 +166,7 @@
 
           <div class="card">
             <div class="kpi-top">
-              <span class="kpi-label">Total de Arquivos</span>
+              <span class="kpi-label" data-i18n="kpiFiles">Total de Arquivos</span>
               <div class="kpi-icon" style="background: var(--purple-soft); color: var(--purple);">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
@@ -162,12 +175,12 @@
               </div>
             </div>
             <div class="kpi-value" id="kpiTotalFiles">0</div>
-            <div class="kpi-sub" id="kpiFilesSub">0 pastas no HD</div>
+            <div class="kpi-sub" id="kpiFilesSub">0 pastas na mídia</div>
           </div>
 
           <div class="card">
             <div class="kpi-top">
-              <span class="kpi-label">Moldes (PDO & PDF)</span>
+              <span class="kpi-label" data-i18n="kpiTemplates">Moldes (PDO & PDF)</span>
               <div class="kpi-icon" style="background: var(--green-soft); color: var(--green);">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polygon points="12 2 2 7 12 12 22 7 12 2"/>
@@ -181,7 +194,7 @@
 
           <div class="card">
             <div class="kpi-top">
-              <span class="kpi-label">Espaço Ocupado</span>
+              <span class="kpi-label" data-i18n="kpiSize">Espaço Ocupado</span>
               <div class="kpi-icon" style="background: var(--amber-soft); color: var(--amber);">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <ellipse cx="12" cy="5" rx="9" ry="3"/>
@@ -198,8 +211,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h3 class="card-title">Distribuição por Tipo de Arquivo</h3>
-                <p class="card-sub">Arquivos armazenados na pasta do HD (backup ativo em <code>catalogo.backup.json</code>)</p>
+                <h3 class="card-title" data-i18n="distTitle">Distribuição por Tipo de Arquivo</h3>
+                <p class="card-sub" data-i18n-html="distSubHtml">Arquivos armazenados na pasta do HD (backup ativo em <code>catalogo.backup.json</code>)</p>
               </div>
             </div>
             <div class="chart-layout">
@@ -207,7 +220,7 @@
                 <svg id="donutSvg" width="168" height="168" viewBox="0 0 168 168"></svg>
                 <div class="donut-center">
                   <strong id="donutTotal">0</strong>
-                  <span>arquivos</span>
+                  <span data-i18n="catFilesWord">arquivos</span>
                 </div>
               </div>
               <div class="legend-list" id="categoryLegend"></div>
@@ -217,19 +230,15 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h3 class="card-title">Saúde do Catálogo & HD</h3>
-                <p class="card-sub">Pontos de atenção detectados</p>
+                <h3 class="card-title" data-i18n="healthTitle">Saúde do Catálogo & HD</h3>
+                <p class="card-sub" data-i18n="healthSub">Pontos de atenção detectados</p>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                <button class="btn btn-amber btn-sm" type="button" id="findDuplicatesBtn">
+                <button class="btn btn-amber btn-sm" type="button" id="findDuplicatesBtn" data-i18n="btnFindDup">
                   Buscar Duplicados
                 </button>
-                <button class="btn btn-danger btn-sm" type="button" id="dashClearMissingBtn" style="display: none;">
-                  Excluir Ausentes (<span id="dashMissingCountSpan">0</span>)
-                </button>
-                <button class="btn btn-sm" type="button" id="restoreIgnoredBtn" style="display: none;">
-                  Restaurar Ignorados (<span id="ignoredCountSpan">0</span>)
-                </button>
+                <button class="btn btn-danger btn-sm" type="button" id="dashClearMissingBtn" style="display: none;"></button>
+                <button class="btn btn-sm" type="button" id="restoreIgnoredBtn" style="display: none;"></button>
               </div>
             </div>
             <div class="diag-list" id="diagnosticsList"></div>
@@ -240,21 +249,28 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h3 class="card-title">Resumo das Pastas de Projetos</h3>
-                <p class="card-sub">Clique em uma linha para abrir o modelo</p>
+                <h3 class="card-title" data-i18n="foldersSummaryTitle">Resumo das Pastas de Projetos</h3>
+                <p class="card-sub" data-i18n="foldersSummarySub">Clique em uma linha para abrir o modelo</p>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                <input type="text" class="input" id="folderSearch" placeholder="Filtrar..." />
+                <input type="text" class="input" id="folderSearch" data-i18n-placeholder="phFilter" placeholder="Filtrar..." />
                 <select class="select" id="folderSort">
-                  <option value="files">Mais arquivos</option>
-                  <option value="size">Maior tamanho</option>
-                  <option value="name">Nome (A-Z)</option>
+                  <option value="files" data-i18n="sortMoreFiles">Mais arquivos</option>
+                  <option value="size" data-i18n="sortBiggerSize">Maior tamanho</option>
+                  <option value="name" data-i18n="sortNameAZ">Nome (A-Z)</option>
                 </select>
               </div>
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Modelo / Pasta</th><th>Arquivos</th><th>Tamanho</th><th>Conteúdo</th></tr></thead>
+                <thead>
+                  <tr>
+                    <th data-i18n="thModelFolder">Modelo / Pasta</th>
+                    <th data-i18n="thFiles">Arquivos</th>
+                    <th data-i18n="thSize">Tamanho</th>
+                    <th data-i18n="thContent">Conteúdo</th>
+                  </tr>
+                </thead>
                 <tbody id="foldersTableBody"></tbody>
               </table>
             </div>
@@ -262,7 +278,10 @@
 
           <div class="card">
             <div class="card-header">
-              <div><h3 class="card-title">Top Extensões</h3><p class="card-sub">Formatos mais frequentes</p></div>
+              <div>
+                <h3 class="card-title" data-i18n="topExtTitle">Top Extensões</h3>
+                <p class="card-sub" data-i18n="topExtSub">Formatos mais frequentes</p>
+              </div>
             </div>
             <div class="ext-list" id="extensionsList"></div>
           </div>
@@ -273,62 +292,60 @@
     <!-- VIEW 2: CATALOGO -->
     <section class="view-section" id="viewCatalog">
       <div id="catalogEmptyNote" class="card" style="display: none; text-align: center; padding: 40px;">
-        <p style="color: var(--text-muted); margin-bottom: 14px;">Nenhum modelo catalogado ainda.</p>
-        <button class="btn btn-primary" type="button" onclick="switchView('importer')">Importar Primeiro Papercraft</button>
+        <p style="color: var(--text-muted); margin-bottom: 14px;" data-i18n="catEmptyText">Nenhum modelo catalogado ainda.</p>
+        <button class="btn btn-primary" type="button" onclick="switchView('importer')" data-i18n="catEmptyBtn">Importar Primeiro Papercraft</button>
       </div>
 
       <div id="catalogWorkspace" style="display: none;">
         <div class="catalog-toolbar">
           <div class="toolbar-row">
-            <input type="text" class="input search-grow" id="catSearch" placeholder="Buscar por nome, coleção, pasta, escala, tag..." />
-            <select class="select" id="catFilterCategory"><option value="all">Todas Categorias</option></select>
-            <select class="select" id="catFilterCollection"><option value="all">Todas Coleções</option></select>
-            <select class="select" id="catFilterScale"><option value="all">Todas Escalas</option></select>
+            <input type="text" class="input search-grow" id="catSearch" data-i18n-placeholder="catSearchPh" placeholder="Buscar por nome, coleção, pasta, escala, tag..." />
+            <select class="select" id="catFilterCategory"><option value="all" data-i18n="allCategories">Todas Categorias</option></select>
+            <select class="select" id="catFilterCollection"><option value="all" data-i18n="allCollections">Todas Coleções</option></select>
+            <select class="select" id="catFilterScale"><option value="all" data-i18n="allScales">Todas Escalas</option></select>
             <select class="select" id="catFilterStatus">
-              <option value="all">Todos Status</option>
+              <option value="all" data-i18n="allStatuses">Todos Status</option>
               <option value="Novo">Novo</option>
               <option value="Na fila">Na fila</option>
               <option value="Imprimindo">Imprimindo</option>
               <option value="Montando">Montando</option>
               <option value="Concluído">Concluído</option>
               <option value="Arquivado">Arquivado</option>
-              <option value="__missing__">Ausentes no HD</option>
+              <option value="__missing__" data-i18n="missingOnDiskOpt">Ausentes no HD</option>
             </select>
             <select class="select" id="catFilterDifficulty">
-              <option value="all">Qualquer Dificuldade</option>
+              <option value="all" data-i18n="allDifficulties">Qualquer Dificuldade</option>
               <option value="Fácil">Fácil</option>
               <option value="Médio">Médio</option>
               <option value="Difícil">Difícil</option>
               <option value="Expert">Expert</option>
             </select>
             <select class="select" id="catFilterType">
-              <option value="all">Todos Formatos</option>
-              <option value="pdo">Contém .PDO</option>
-              <option value="pdf">Contém .PDF</option>
-              <option value="zip">Contém Compactado</option>
-              <option value="nocover">Sem Capa</option>
+              <option value="all" data-i18n="allFormats">Todos Formatos</option>
+              <option value="pdo" data-i18n="hasPdo">Contém .PDO</option>
+              <option value="pdf" data-i18n="hasPdf">Contém .PDF</option>
+              <option value="zip" data-i18n="hasZip">Contém Compactado</option>
+              <option value="nocover" data-i18n="noCoverOpt">Sem Capa</option>
             </select>
             <select class="select" id="catSort">
-              <option value="recent">Mais recentes</option>
-              <option value="name">Nome (A-Z)</option>
-              <option value="size">Maior tamanho</option>
-              <option value="status">Por status</option>
+              <option value="recent" data-i18n="sortRecent">Mais recentes</option>
+              <option value="name" data-i18n="sortNameAZ">Nome (A-Z)</option>
+              <option value="size" data-i18n="sortBiggerSize">Maior tamanho</option>
+              <option value="status" data-i18n="sortStatus">Por status</option>
             </select>
           </div>
           <div class="catalog-meta-bar">
             <span id="catalogCountLabel">0 modelos exibidos</span>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-              <button class="btn btn-danger btn-sm" type="button" id="catClearMissingBtn" style="display: none;">
-                Excluir Ausentes (<span id="catMissingCountSpan">0</span>)
-              </button>
-              <button class="btn btn-sm" type="button" id="resetFiltersBtn">Limpar filtros</button>
+              <button class="btn btn-danger btn-sm" type="button" id="catClearMissingBtn" style="display: none;"></button>
+              <button class="btn btn-sm" type="button" id="resetFiltersBtn" data-i18n="resetFilters">Limpar filtros</button>
             </div>
           </div>
         </div>
 
         <div class="catalog-grid" id="catalogGrid"></div>
         <div style="text-align: center; margin-top: 22px;">
-          <button class="btn" type="button" id="loadMoreBtn" style="display: none;">Carregar mais modelos</button>
+          <button class="btn" type="button" id="loadMoreBtn" style="display: none;" data-i18n="loadMore">Carregar mais modelos</button>
         </div>
       </div>
     </section>
@@ -338,38 +355,127 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Coleções Cadastradas</h3>
-            <p class="card-sub" id="collectionsSummaryText">Renomeie, unifique ou remova coleções em todos os modelos de uma vez</p>
+            <h3 class="card-title" data-i18n="colViewTitle">Coleções Cadastradas</h3>
+            <p class="card-sub" id="collectionsSummaryText" data-i18n="colViewSubDefault">Renomeie, unifique ou remova coleções em todos os modelos de uma vez</p>
           </div>
-          <input type="text" class="input" id="colSearch" placeholder="Filtrar coleção..." style="min-width: 220px;" />
+          <input type="text" class="input" id="colSearch" data-i18n-placeholder="colSearchPh" placeholder="Filtrar coleção..." style="min-width: 220px;" />
         </div>
 
         <div id="collectionsListContainer" style="display: flex; flex-direction: column; gap: 10px;"></div>
 
-        <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 16px;">
+        <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 16px;" data-i18n="colTip">
           Dica: se você renomear uma coleção para o mesmo nome de outra já existente, todos os modelos serão unificados nela automaticamente.
         </p>
       </div>
     </section>
 
-    <!-- VIEW 4: IMPORTADOR -->
+    <!-- VIEW 4: DESCARREGAR -->
+    <section class="view-section" id="viewDownload">
+      <div class="card" style="margin-bottom: 20px;">
+        <div style="display: flex; gap: 12px; align-items: center;">
+          <select class="select" id="dlCollectionSelect" style="flex: 1; min-width: 0; padding: 11px 14px; font-size: 0.94rem;">
+            <option value="" data-i18n="dlSelectPh">Selecione uma coleção...</option>
+          </select>
+          <button class="btn btn-primary" type="button" id="dlDownloadBtn" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span data-i18n="btnDownload">Baixar</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="dlStatsCard" class="card" style="display: none;">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title" id="dlSelectedTitle">Coleção</h3>
+            <p class="card-sub" data-i18n-html="dlSubHtml">O arquivo <code>.zip</code> será gerado separando os modelos por pasta de <strong>Categoria</strong></p>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="card" style="background: var(--bg);">
+            <div class="kpi-top">
+              <span class="kpi-label" data-i18n="dlTotalModels">Quantidade de Modelos</span>
+              <div class="kpi-icon" style="background: var(--accent-soft); color: var(--accent);">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+                  <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+                </svg>
+              </div>
+            </div>
+            <div class="kpi-value" id="dlTotalModels">0</div>
+            <div class="kpi-sub" data-i18n="dlTotalModelsSub">Modelos nesta coleção</div>
+          </div>
+
+          <div class="card" style="background: var(--bg);">
+            <div class="kpi-top">
+              <span class="kpi-label" data-i18n="dlDoneModels">Modelos Feitos</span>
+              <div class="kpi-icon" style="background: var(--green-soft); color: var(--green);">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+              </div>
+            </div>
+            <div class="kpi-value" id="dlDoneModels">0</div>
+            <div class="kpi-sub" id="dlDoneSub">0% concluído</div>
+          </div>
+
+          <div class="card" style="background: var(--bg);">
+            <div class="kpi-top">
+              <span class="kpi-label" data-i18n="dlCategoriesUsed">Categorias Usadas</span>
+              <div class="kpi-icon" style="background: var(--purple-soft); color: var(--purple);">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                </svg>
+              </div>
+            </div>
+            <div class="kpi-value" id="dlTotalCategories">0</div>
+            <div class="kpi-sub" data-i18n="dlCategoriesSub">Pastas dentro do .zip</div>
+          </div>
+
+          <div class="card" style="background: var(--bg);">
+            <div class="kpi-top">
+              <span class="kpi-label" data-i18n="dlSizeGb">Tamanho em GB</span>
+              <div class="kpi-icon" style="background: var(--amber-soft); color: var(--amber);">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                  <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+                </svg>
+              </div>
+            </div>
+            <div class="kpi-value" id="dlTotalSizeGb">0.00 GB</div>
+            <div class="kpi-sub" id="dlTotalSizeSub">0 MB no disco</div>
+          </div>
+        </div>
+
+        <div>
+          <strong style="font-size: 0.85rem; display: block; margin-bottom: 10px;" data-i18n="dlBreakdownTitle">Divisão por Categoria dentro do .zip:</strong>
+          <div class="pill-group" id="dlCategoryBreakdown"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: IMPORTADOR -->
     <section class="view-section" id="viewImporter">
       <div class="import-layout">
         <div class="card">
           <div class="card-header">
             <div>
-              <h3 class="card-title">1. Selecionar Arquivos ou Pasta</h3>
-              <p class="card-sub">Escolha como os arquivos ou subpastas serão organizados na categoria</p>
+              <h3 class="card-title" data-i18n="impStep1Title">1. Selecionar Arquivos ou Pasta</h3>
+              <p class="card-sub" data-i18n="impStep1Sub">Escolha como os arquivos ou subpastas serão organizados na categoria</p>
             </div>
           </div>
 
           <div class="dropzone-box" id="impDropzone">
-            <p style="margin-bottom: 14px; color: var(--text-muted); font-size: 0.9rem;">
+            <p style="margin-bottom: 14px; color: var(--text-muted); font-size: 0.9rem;" data-i18n="impDropText">
               Arraste e solte arquivos ou uma pasta inteira aqui
             </p>
             <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;">
-              <button class="btn btn-primary btn-sm" type="button" id="impPickFilesBtn">Escolher Arquivos</button>
-              <button class="btn btn-sm" type="button" id="impPickFolderBtn">Escolher Pasta</button>
+              <button class="btn btn-primary btn-sm" type="button" id="impPickFilesBtn" data-i18n="btnPickFiles">Escolher Arquivos</button>
+              <button class="btn btn-sm" type="button" id="impPickFolderBtn" data-i18n="btnPickFolder">Escolher Pasta</button>
             </div>
             <input type="file" id="impFilesInput" multiple hidden />
             <input type="file" id="impFolderInput" webkitdirectory directory multiple hidden />
@@ -377,30 +483,30 @@
 
           <div style="margin-top: 16px; display: flex; flex-direction: column; gap: 10px;">
             <div class="form-field">
-              <label class="form-label" for="impBatchMode">Modo de Importação</label>
+              <label class="form-label" for="impBatchMode" data-i18n="impModeLabel">Modo de Importação</label>
               <select class="select" id="impBatchMode">
-                <option value="single">Modelo Único (tudo na mesma pasta)</option>
-                <option value="fileBatch">Em Lote — 1 modelo por arquivo</option>
-                <option value="folderBatch">Em Lote — 1 modelo por subpasta</option>
+                <option value="single" data-i18n="impModeSingle">Modelo Único (tudo na mesma pasta)</option>
+                <option value="fileBatch" data-i18n="impModeFileBatch">Em Lote — 1 modelo por arquivo</option>
+                <option value="folderBatch" data-i18n="impModeFolderBatch">Em Lote — 1 modelo por subpasta</option>
               </select>
             </div>
             <label class="checkbox-row">
               <input type="checkbox" id="impExtractZip" checked />
-              <span>Extrair arquivos <code>.zip</code> automaticamente na pasta criada</span>
+              <span data-i18n-html="impExtractZipHtml">Extrair arquivos <code>.zip</code> automaticamente na pasta criada</span>
             </label>
             <label class="checkbox-row">
               <input type="checkbox" id="impRemoveZip" />
-              <span>Apagar o <code>.zip</code> após extrair com sucesso</span>
+              <span data-i18n-html="impRemoveZipHtml">Apagar o <code>.zip</code> após extrair com sucesso</span>
             </label>
           </div>
 
           <div style="margin-top: 16px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <strong style="font-size: 0.86rem;">Arquivos na fila (<span id="impFileCount">0</span>)</strong>
-              <button class="btn btn-sm" type="button" id="impClearFilesBtn">Limpar fila</button>
+              <strong style="font-size: 0.86rem;"><span data-i18n="impQueueTitle">Arquivos na fila</span> (<span id="impFileCount">0</span>)</strong>
+              <button class="btn btn-sm" type="button" id="impClearFilesBtn" data-i18n="impClearQueue">Limpar fila</button>
             </div>
             <div class="file-list" id="impFileList" style="max-height: 220px;">
-              <div style="color: var(--text-muted); font-size: 0.82rem;">Nenhum arquivo selecionado ainda.</div>
+              <div style="color: var(--text-muted); font-size: 0.82rem;" data-i18n="impNoFilesYet">Nenhum arquivo selecionado ainda.</div>
             </div>
           </div>
         </div>
@@ -408,50 +514,50 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h3 class="card-title">2. Dados do Papercraft & Capa</h3>
-              <p class="card-sub">Nos modos em lote, essas opções são aplicadas em todos os modelos</p>
+              <h3 class="card-title" data-i18n="impStep2Title">2. Dados do Papercraft & Capa</h3>
+              <p class="card-sub" data-i18n="impStep2Sub">Nos modos em lote, essas opções são aplicadas em todos os modelos</p>
             </div>
           </div>
 
           <div style="display: flex; gap: 14px; align-items: center; margin-bottom: 14px;">
             <div class="modal-cover-box" id="impCoverBox" style="width: 110px; margin: 0; flex-shrink: 0;">
-              <span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;">Auto das imagens</span>
+              <span style="color: var(--text-muted); font-size: 0.72rem; text-align: center; padding: 6px;" data-i18n="impAutoImages">Auto das imagens</span>
             </div>
             <div style="display: flex; flex-direction: column; gap: 6px;">
               <label class="btn btn-sm" style="cursor: pointer;">
-                Escolher Capa Opcional
+                <span data-i18n="impPickCoverOpt">Escolher Capa Opcional</span>
                 <input type="file" id="impCustomCoverInput" accept="image/*" hidden />
               </label>
-              <button class="btn btn-sm" type="button" id="impClearCoverBtn">Usar automática</button>
+              <button class="btn btn-sm" type="button" id="impClearCoverBtn" data-i18n="impUseAutoCover">Usar automática</button>
             </div>
           </div>
 
           <div class="form-grid">
             <div class="form-field full">
-              <label class="form-label" for="impTitle">Título do Modelo *</label>
-              <input class="input" type="text" id="impTitle" placeholder="Ex: Capacete Homem de Ferro Mark 85" />
+              <label class="form-label" for="impTitle" data-i18n="impTitleLabel">Título do Modelo *</label>
+              <input class="input" type="text" id="impTitle" data-i18n-placeholder="impTitlePh" placeholder="Ex: Capacete Homem de Ferro Mark 85" />
             </div>
 
             <div class="form-field">
-              <label class="form-label" for="impCategorySelect">Categoria (Pasta Pai)</label>
+              <label class="form-label" for="impCategorySelect" data-i18n="impCategoryLabel">Categoria (Pasta Pai)</label>
               <select class="select" id="impCategorySelect">
                 <option value="Geral">Geral</option>
-                <option value="__new__">+ Nova categoria...</option>
+                <option value="__new__" data-i18n="optNewCategory">+ Nova categoria...</option>
               </select>
-              <input class="input" type="text" id="impNewCategory" placeholder="Digite a nova categoria" style="display: none; margin-top: 6px;" />
+              <input class="input" type="text" id="impNewCategory" data-i18n-placeholder="phNewCategory" placeholder="Digite a nova categoria" style="display: none; margin-top: 6px;" />
             </div>
 
             <div class="form-field">
-              <label class="form-label" for="impCollectionSelect">Coleção</label>
+              <label class="form-label" for="impCollectionSelect" data-i18n="labelCollection">Coleção</label>
               <select class="select" id="impCollectionSelect">
-                <option value="">Sem coleção</option>
-                <option value="__new__">+ Nova coleção...</option>
+                <option value="" data-i18n="noCollection">Sem coleção</option>
+                <option value="__new__" data-i18n="optNewCollection">+ Nova coleção...</option>
               </select>
-              <input class="input" type="text" id="impNewCollection" placeholder="Digite o nome da coleção" style="display: none; margin-top: 6px;" />
+              <input class="input" type="text" id="impNewCollection" data-i18n-placeholder="phNewCollection" placeholder="Digite o nome da coleção" style="display: none; margin-top: 6px;" />
             </div>
 
             <div class="form-field">
-              <label class="form-label" for="impStatus">Status Inicial</label>
+              <label class="form-label" for="impStatus" data-i18n="impInitialStatus">Status Inicial</label>
               <select class="select" id="impStatus">
                 <option value="Novo">Novo</option>
                 <option value="Na fila">Na fila</option>
@@ -462,9 +568,9 @@
             </div>
 
             <div class="form-field">
-              <label class="form-label" for="impDifficulty">Dificuldade</label>
+              <label class="form-label" for="impDifficulty" data-i18n="labelDifficulty">Dificuldade</label>
               <select class="select" id="impDifficulty">
-                <option value="">Não definida</option>
+                <option value="" data-i18n="optNotDefined">Não definida</option>
                 <option value="Fácil">Fácil</option>
                 <option value="Médio">Médio</option>
                 <option value="Difícil">Difícil</option>
@@ -473,35 +579,35 @@
             </div>
 
             <div class="form-field">
-              <label class="form-label" for="impScale">Escala *</label>
+              <label class="form-label" for="impScale" data-i18n="labelScaleReq">Escala *</label>
               <div style="display: flex; align-items: stretch;">
                 <span class="input" style="border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: 0; color: var(--text-muted); font-weight: 700; display: inline-flex; align-items: center; user-select: none;">1:</span>
-                <input class="input" style="border-top-left-radius: 0; border-bottom-left-radius: 0; flex: 1; min-width: 0;" type="number" step="any" min="0" id="impScale" placeholder="Obrigatório (ex: 100, 87)" required />
+                <input class="input" style="border-top-left-radius: 0; border-bottom-left-radius: 0; flex: 1; min-width: 0;" type="number" step="any" min="0" id="impScale" data-i18n-placeholder="phScaleReq" placeholder="Obrigatório (ex: 100, 87)" required />
               </div>
             </div>
 
             <div class="form-field">
-              <label class="form-label" for="impPages">Total de Páginas</label>
-              <input class="input" type="number" min="0" id="impPages" placeholder="Ex: 18" />
+              <label class="form-label" for="impPages" data-i18n="labelTotalPages">Total de Páginas</label>
+              <input class="input" type="number" min="0" id="impPages" data-i18n-placeholder="phPages" placeholder="Ex: 18" />
             </div>
 
             <div class="form-field full">
-              <label class="form-label" for="impPaperType">Papel / Gramatura</label>
-              <input class="input" type="text" id="impPaperType" placeholder="Ex: Offset 180g" />
+              <label class="form-label" for="impPaperType" data-i18n="labelPaperType">Papel / Gramatura</label>
+              <input class="input" type="text" id="impPaperType" data-i18n-placeholder="phPaperType" placeholder="Ex: Offset 180g" />
             </div>
 
             <div class="form-field full">
-              <label class="form-label" for="impTags">Tags (separadas por vírgula)</label>
-              <input class="input" type="text" id="impTags" placeholder="Ex: marvel, capacete, tamanho-real" />
+              <label class="form-label" for="impTags" data-i18n="labelTags">Tags (separadas por vírgula)</label>
+              <input class="input" type="text" id="impTags" data-i18n-placeholder="phTags" placeholder="Ex: marvel, capacete, tamanho-real" />
             </div>
 
             <div class="form-field full">
-              <label class="form-label" for="impNotes">Anotações</label>
-              <textarea class="input" id="impNotes" placeholder="Observações de impressão ou montagem..."></textarea>
+              <label class="form-label" for="impNotes" data-i18n="labelNotes">Anotações</label>
+              <textarea class="input" id="impNotes" data-i18n-placeholder="phNotes" placeholder="Observações de impressão ou montagem..."></textarea>
             </div>
 
             <div class="form-field full">
-              <label class="form-label">Pasta(s) que serão criadas no HD:</label>
+              <label class="form-label" data-i18n="impDestLabel">Pasta(s) que serão criadas no HD:</label>
               <div class="import-preview-path" id="impDestPreview">Geral/Novo-Papercraft (1-?)/</div>
             </div>
           </div>
@@ -512,7 +618,7 @@
           </div>
 
           <div style="margin-top: 18px; display: flex; justify-content: flex-end;">
-            <button class="btn btn-primary" type="button" id="impSubmitBtn">
+            <button class="btn btn-primary" type="button" id="impSubmitBtn" data-i18n="btnImportSubmit">
               Importar para o HD & Catalogar
             </button>
           </div>
@@ -526,59 +632,59 @@
     <div class="modal">
       <div class="modal-header">
         <div>
-          <div class="modal-title" id="modalHeading">Detalhes do Papercraft</div>
+          <div class="modal-title" id="modalHeading" data-i18n="modalHeadingDefault">Detalhes do Papercraft</div>
           <div class="modal-sub" id="modalPath">Pasta: —</div>
         </div>
         <div style="display: flex; gap: 8px; align-items: center;">
-          <button class="btn btn-sm" type="button" id="modalOpenExplorerBtn">Abrir Pasta no Explorer</button>
-          <button class="btn btn-icon" type="button" id="closeModalBtn" title="Fechar">✕</button>
+          <button class="btn btn-sm" type="button" id="modalOpenExplorerBtn" data-i18n="btnOpenExplorer">Abrir Pasta no Explorer</button>
+          <button class="btn btn-icon" type="button" id="closeModalBtn" data-i18n-title="btnClose" title="Fechar">✕</button>
         </div>
       </div>
 
       <div class="modal-body">
         <div>
           <div class="modal-cover-box" id="modalCoverBox">
-            <span style="color: var(--text-muted); font-size: 0.82rem;">Sem capa</span>
+            <span style="color: var(--text-muted); font-size: 0.82rem;" data-i18n="noCoverLabel">Sem capa</span>
           </div>
           <div style="display: flex; flex-direction: column; gap: 8px;">
             <label class="btn btn-sm" style="justify-content: center; cursor: pointer;">
-              Enviar Capa Personalizada
+              <span data-i18n="btnSendCustomCover">Enviar Capa Personalizada</span>
               <input type="file" id="customCoverInput" accept="image/*" hidden />
             </label>
-            <button class="btn btn-sm" type="button" id="removeCoverBtn">Remover Capa</button>
+            <button class="btn btn-sm" type="button" id="removeCoverBtn" data-i18n="btnRemoveCover">Remover Capa</button>
           </div>
         </div>
 
         <div class="form-grid">
           <div class="form-field full">
-            <label class="form-label" for="editTitle">Título do Modelo</label>
+            <label class="form-label" for="editTitle" data-i18n="labelModelTitle">Título do Modelo</label>
             <input class="input" type="text" id="editTitle" />
           </div>
 
           <div class="form-field">
-            <label class="form-label" for="editCategory">Categoria</label>
+            <label class="form-label" for="editCategory" data-i18n="labelCategory">Categoria</label>
             <input class="input" type="text" id="editCategory" list="categoryDatalist" />
             <datalist id="categoryDatalist"></datalist>
           </div>
 
           <div class="form-field">
-            <label class="form-label" for="editCollectionSelect">Coleção</label>
+            <label class="form-label" for="editCollectionSelect" data-i18n="labelCollection">Coleção</label>
             <select class="select" id="editCollectionSelect">
-              <option value="">Sem coleção</option>
-              <option value="__new__">+ Nova coleção...</option>
+              <option value="" data-i18n="noCollection">Sem coleção</option>
+              <option value="__new__" data-i18n="optNewCollection">+ Nova coleção...</option>
             </select>
-            <input class="input" type="text" id="editNewCollection" placeholder="Digite o nome da coleção" style="display: none; margin-top: 6px;" />
+            <input class="input" type="text" id="editNewCollection" data-i18n-placeholder="phNewCollection" placeholder="Digite o nome da coleção" style="display: none; margin-top: 6px;" />
           </div>
 
           <div class="form-field full" id="moveFolderOptWrap" style="display: none;">
             <label class="checkbox-row">
               <input type="checkbox" id="editMoveFolder" />
-              <span>Mover também a pasta física no HD para a nova categoria</span>
+              <span data-i18n="labelMoveFolder">Mover também a pasta física no HD para a nova categoria</span>
             </label>
           </div>
 
           <div class="form-field">
-            <label class="form-label" for="editStatus">Status de Montagem</label>
+            <label class="form-label" for="editStatus" data-i18n="labelStatus">Status de Montagem</label>
             <select class="select" id="editStatus">
               <option value="Novo">Novo</option>
               <option value="Na fila">Na fila</option>
@@ -590,9 +696,9 @@
           </div>
 
           <div class="form-field">
-            <label class="form-label" for="editDifficulty">Dificuldade</label>
+            <label class="form-label" for="editDifficulty" data-i18n="labelDifficulty">Dificuldade</label>
             <select class="select" id="editDifficulty">
-              <option value="">Não definida</option>
+              <option value="" data-i18n="optNotDefined">Não definida</option>
               <option value="Fácil">Fácil</option>
               <option value="Médio">Médio</option>
               <option value="Difícil">Difícil</option>
@@ -601,35 +707,35 @@
           </div>
 
           <div class="form-field">
-            <label class="form-label" for="editScale">Escala</label>
+            <label class="form-label" for="editScale" data-i18n="labelScale">Escala</label>
             <div style="display: flex; align-items: stretch;">
               <span class="input" style="border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: 0; color: var(--text-muted); font-weight: 700; display: inline-flex; align-items: center; user-select: none;">1:</span>
-              <input class="input" style="border-top-left-radius: 0; border-bottom-left-radius: 0; flex: 1; min-width: 0;" type="number" step="any" min="0" id="editScale" placeholder="Ex: 6, 12, 24" />
+              <input class="input" style="border-top-left-radius: 0; border-bottom-left-radius: 0; flex: 1; min-width: 0;" type="number" step="any" min="0" id="editScale" data-i18n-placeholder="phScale" placeholder="Ex: 6, 12, 24" />
             </div>
           </div>
 
           <div class="form-field">
-            <label class="form-label" for="editPaperType">Papel / Gramatura</label>
-            <input class="input" type="text" id="editPaperType" placeholder="Ex: Offset 180g" />
+            <label class="form-label" for="editPaperType" data-i18n="labelPaperType">Papel / Gramatura</label>
+            <input class="input" type="text" id="editPaperType" data-i18n-placeholder="phPaperType" placeholder="Ex: Offset 180g" />
           </div>
 
           <div class="form-field">
-            <label class="form-label" for="editPagesDone">Páginas Montadas</label>
-            <input class="input" type="number" min="0" id="editPagesDone" placeholder="Ex: 6" />
+            <label class="form-label" for="editPagesDone" data-i18n="labelPagesDone">Páginas Montadas</label>
+            <input class="input" type="number" min="0" id="editPagesDone" placeholder="6" />
           </div>
 
           <div class="form-field">
-            <label class="form-label" for="editPages">Total de Páginas</label>
-            <input class="input" type="number" min="0" id="editPages" placeholder="Ex: 14" />
+            <label class="form-label" for="editPages" data-i18n="labelTotalPages">Total de Páginas</label>
+            <input class="input" type="number" min="0" id="editPages" placeholder="14" />
           </div>
 
           <div class="form-field full">
-            <label class="form-label" for="editTags">Tags (separadas por vírgula)</label>
+            <label class="form-label" for="editTags" data-i18n="labelTags">Tags (separadas por vírgula)</label>
             <input class="input" type="text" id="editTags" />
           </div>
 
           <div class="form-field full">
-            <label class="form-label" for="editNotes">Anotações</label>
+            <label class="form-label" for="editNotes" data-i18n="labelNotes">Anotações</label>
             <textarea class="input" id="editNotes"></textarea>
           </div>
         </div>
@@ -637,11 +743,11 @@
         <div class="files-box">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
             <div>
-              <strong style="font-size: 0.9rem;">Arquivos na Pasta do Projeto</strong>
+              <strong style="font-size: 0.9rem;" data-i18n="modalFilesTitle">Arquivos na Pasta do Projeto</strong>
               <span style="font-size: 0.76rem; color: var(--text-muted); margin-left: 8px;" id="modalFilesHint"></span>
             </div>
             <label class="btn btn-primary btn-sm" id="modalAddFilesLabel" style="cursor: pointer;">
-              + Adicionar Arquivos
+              <span data-i18n="btnAddFiles">+ Adicionar Arquivos</span>
               <input type="file" id="modalAddFilesInput" multiple hidden />
             </label>
           </div>
@@ -651,17 +757,17 @@
 
       <div class="modal-footer">
         <div>
-          <button class="btn btn-danger btn-sm" type="button" id="askRemoveBtn">Remover...</button>
+          <button class="btn btn-danger btn-sm" type="button" id="askRemoveBtn" data-i18n="btnRemoveEllipsis">Remover...</button>
           <div class="remove-panel" id="removePanel">
-            <span>Escolha:</span>
-            <button class="btn btn-amber btn-sm" type="button" id="ignoreProjectBtn">Ignorar no Catálogo</button>
-            <button class="btn btn-danger btn-sm" type="button" id="deleteDiskFolderBtn">Apagar Pasta do HD</button>
-            <button class="btn btn-sm" type="button" id="cancelRemoveBtn">Cancelar</button>
+            <span data-i18n="chooseLabel">Escolha:</span>
+            <button class="btn btn-amber btn-sm" type="button" id="ignoreProjectBtn" data-i18n="btnIgnoreCatalog">Ignorar no Catálogo</button>
+            <button class="btn btn-danger btn-sm" type="button" id="deleteDiskFolderBtn" data-i18n="btnDeleteDisk">Apagar Pasta do HD</button>
+            <button class="btn btn-sm" type="button" id="cancelRemoveBtn" data-i18n="btnCancel">Cancelar</button>
           </div>
         </div>
         <div style="display: flex; gap: 10px;">
-          <button class="btn" type="button" id="cancelModalBtn">Cancelar</button>
-          <button class="btn btn-primary" type="button" id="saveProjectBtn">Salvar Alterações</button>
+          <button class="btn" type="button" id="cancelModalBtn" data-i18n="btnCancel">Cancelar</button>
+          <button class="btn btn-primary" type="button" id="saveProjectBtn" data-i18n="btnSaveChanges">Salvar Alterações</button>
         </div>
       </div>
     </div>
@@ -672,19 +778,17 @@
     <div class="modal" style="max-width: 820px;">
       <div class="modal-header">
         <div>
-          <div class="modal-title">Arquivos Duplicados no HD</div>
-          <div class="modal-sub" id="dupSummaryText">Comparação por tamanho e conteúdo (SHA-256)</div>
+          <div class="modal-title" data-i18n="dupTitle">Arquivos Duplicados no HD</div>
+          <div class="modal-sub" id="dupSummaryText" data-i18n="dupSubDefault">Comparação por tamanho e conteúdo (SHA-256)</div>
         </div>
-        <button class="btn btn-icon" type="button" id="closeDupModalBtn" title="Fechar">✕</button>
+        <button class="btn btn-icon" type="button" id="closeDupModalBtn" data-i18n-title="btnClose" title="Fechar">✕</button>
       </div>
 
       <div style="padding: 12px 22px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; background: var(--bg);">
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <button class="btn btn-amber btn-sm" type="button" id="dupMarkExtrasBtn">Marcar cópias extras (manter 1)</button>
-          <button class="btn btn-sm" type="button" id="dupUncheckAllBtn">Desmarcar tudo</button>
-          <button class="btn btn-sm" type="button" id="dupRestoreIgnoredBtn" style="display: none;">
-            Restaurar ignorados (<span id="dupIgnoredCountSpan">0</span>)
-          </button>
+          <button class="btn btn-amber btn-sm" type="button" id="dupMarkExtrasBtn" data-i18n="btnMarkExtras">Marcar cópias extras (manter 1)</button>
+          <button class="btn btn-sm" type="button" id="dupUncheckAllBtn" data-i18n="btnUncheckAll">Desmarcar tudo</button>
+          <button class="btn btn-sm" type="button" id="dupRestoreIgnoredBtn" style="display: none;"></button>
         </div>
         <span style="font-size: 0.78rem; color: var(--text-muted);" id="dupSelectedInfo">0 arquivo(s) selecionado(s)</span>
       </div>
@@ -692,10 +796,10 @@
       <div id="dupListContainer" style="padding: 18px 22px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 14px;"></div>
 
       <div class="modal-footer">
-        <span style="font-size: 0.78rem; color: var(--text-muted);">Pastas que ficarem vazias após a exclusão também serão limpas.</span>
+        <span style="font-size: 0.78rem; color: var(--text-muted);" data-i18n="dupFooterNote">Pastas que ficarem vazias após a exclusão também serão limpas.</span>
         <div style="display: flex; gap: 10px;">
-          <button class="btn" type="button" id="cancelDupModalBtn">Fechar</button>
-          <button class="btn btn-danger" type="button" id="dupDeleteSelectedBtn" disabled>Excluir Selecionados do HD</button>
+          <button class="btn" type="button" id="cancelDupModalBtn" data-i18n="btnClose">Fechar</button>
+          <button class="btn btn-danger" type="button" id="dupDeleteSelectedBtn" disabled data-i18n="btnDeleteSelected">Excluir Selecionados do HD</button>
         </div>
       </div>
     </div>
@@ -704,6 +808,7 @@
   <div class="lightbox" id="lightbox"><img id="lightboxImg" src="" alt="Preview" /></div>
   <div class="toast" id="toast"></div>
 
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
